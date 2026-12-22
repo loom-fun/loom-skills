@@ -38,10 +38,13 @@
     ]
    },
    "set": {
-    "draft.gate.occ_depth": 1,
-    "draft.gate.occ_red_dflash": true
+    "draft.gate.occ_depth": 3,
+    "draft.gate.occ_red_dflash": true,
+    "decode.gemm.mid": true,
+    "decode.gemm.mid_cat": true,
+    "decode.head.mid": true
    },
-   "evidence": "R9700 4 streams: one draft per span with proposal blocks of occ_depth + 1 rows, 143.5 -> 187.1 tok/s vs the live card in one job; decode, decode_32k and prefill_8k-32k tie; full gates PASS and a 158.7K-token request completes at context 163840 (DevLab run 50933843855)."
+   "evidence": "R9700 at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Against the card with one draft per span on the int8 matvecs, ABBA in one job: 2 streams 105.2 -> 141.4 tok/s, 3 streams 103.2 -> 170.7, 4 streams 193.9 -> 240.9; decode 91.3 -> 90.8 (the acceptance of its one prompt moves from 0.313 to 0.303), decode at 2K context 94.4 -> 95.6, decode at 32K context 101.4 -> 103.0, prefill 1K-32K within 0.5 %. Kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). Ungated depth 7 on the same kernels is slower: 133.7 / 159.9 / 227.4 (run 50941337597). With q, gate, k and v in one launch and 16-column tiles at 16 rows, trees on, ABBA in one job: 2 streams 140.1 -> 145.4, 3 streams 187.0 -> 191.9 (one round), 4 streams 241.0 -> 255.1; one stream unchanged (34.1 ms per step both); kernel tests 116/116, consistency 3/3 and the dev spec gate pass (run 50976872693)."
   },
   {
    "when": {
@@ -81,6 +84,29 @@
     "draft.propose.tree": true
    },
    "evidence": "R9700, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 90.78 -> 106.14 tok/s, decode at 2K context (prompts 1-2) 93.9 -> 94.4; ms per step unchanged (DevLab run 50955414804). The gain depends on the text. Tokens per step over 20 prompts of 400 tokens (essay, code, math, chat, French, German, 2K documents, two sampled with a seed): 3.15 -> 3.43 together (+8.8 %), +1 to +16 % per prompt, 0 with a repeat penalty (such requests draft chains); every text identical to the chain build's, the sampled ones included (run 50966549146). 4 streams 192.9 -> 193.8, decode at 32K context 101.7 both, prefill unchanged (run 50967377113); consistency 2/2 and the spec gate pass (run 50967382268)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.attn.flash2_kt": 64,
+    "prefill.attn.flash2_g16": "hot,lazy,pp,pk,st16"
+   },
+   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four sessions each (run 50968509264): prefill 1k/2k/8k/16k/32k 1773/1855/1922/1904/1808 -> 1783/1873/1961/1960/1889 tok/s (+0.6/+1.0/+2.0/+2.9/+4.5 %), decode at 32K 101.5 -> 102.3, 4 streams tie. A decode step takes the same 34.6 ms; the short decode row reads 90.8 -> 96.7 only because its greedy text changes (3.15 -> 3.36 tokens per step). The 64-key tile regroups the sums, so greedy texts can differ from the 32-key tile's. Same run: kernel tests 91/91, goldens, compare and consistency at 1K-32K PASS, a 158,720-token request with its features completes. Staging 32 keys per wave (st32) ties st16; 32-key tiles are 1 % slower (run 50953634377)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.gemm.r4_n": true
+   },
+   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four interleaved sessions each (run 50978889586): prefill 1k/2k/8k/16k/32k 1788/1874/1952/1952/1881 -> 1829/1920/2001/2001/1926 tok/s (+2.2..+2.5 %), decode 111.2 -> 111.4, decode at 2K and 32K context tie. Bit-exact with the replaced kernels (kbench suite gemm_r9n, 0 tolerance), same greedy text, kernel tests 116/116. GEMM device time -2.4 % at 8k; in kbench -5..-9 % (19968x6656) and -5 % (6656x19968)."
   }
  ]
 }

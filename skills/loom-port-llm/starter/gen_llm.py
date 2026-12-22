@@ -2777,6 +2777,88 @@ def gemm_catn(text, mmax):
     return text[:first] + "".join(kern) + text[first:], n
 
 
+_XT_PAIR = re.compile(r"kernel\.launch @(?P<p>g_gemm_\w+_swiglu_m256_f16o)\[(?P<pa>[^\n]*, (?P<f>%\w+), (?P<s>%\w+)\) : )(?P<mid>[^\n]*\n(?:(?!_m256)[^\n]*\n)*? *)"
+                      r"kernel\.launch @(?P<c>g_gemm_\w+_store_m256)\[(?P<ca>[^\]]*\]\(%tp, %\w+, %\w+, (?P=f), (?P=s), )")
+
+
+_XT_ROWS = re.compile(r"(?m)^( *)kernel\.launch @(g_post_add_norm_rs_live(?:_noh)?_lv|g_row_scale_f16_live_lv)(\[%t\]\([^\n]*, %h16\) : [^\n]*)$")
+_XT_READ = re.compile(r"kernel\.launch @(g_gemm_\w+_m256\w*)\[([^\]]*\]\(%tp, %\w+, %\w+, %h16, )")
+
+
+def gemm_xt_h16(text):
+    """GEMM_M256_XT=2: also the row-scaled f16 hidden state %h16 (the attention projections' and the swiglu GEMM's input): in a `%huge` epoch its
+    producers store tile order (gen_gemm.xt_rows) and its 256-row readers load it. Returns (text, producer launches, reader launches)."""
+    import gen_gemm
+    a = text.index("command.def public @llm_advance(")
+    b = text.find("\ncommand.def ", a + 10)
+    b = len(text) if b < 0 else b + 1
+    body = text[a:b]
+    rows, reads = set(), set()
+
+    def w(m):
+        rows.add(m.group(2))
+        i = m.group(1)
+        return f"{i}scf.if %huge {{\n{i}  kernel.launch @{m.group(2)}_xt{m.group(3)}\n{i}}} else {{\n{i}  kernel.launch @{m.group(2)}{m.group(3)}\n{i}}}"
+
+    def r(m):
+        reads.add(m.group(1))
+        return f"kernel.launch @{m.group(1)}_xh[{m.group(2)}"
+    assert body.index("%huge = ") < _XT_ROWS.search(body).start()
+    body, nw = _XT_ROWS.subn(w, body)
+    body, nr = _XT_READ.subn(r, body)
+    # every other mention of %h16 is a producer / reader of another epoch shape
+    for ln in body.split("\n"):
+        if re.search(r"%h16(?![A-Za-z0-9_])", ln) and not re.search(r"_xt\[|_xh\[|buffer\.alloca|_m128\[|_gemm_\w+_(?:store|swiglu)\[|_live(?:_noh)?_lv\[", ln):
+            raise AssertionError("gemm_xt_h16: unexpected use of %h16: " + ln.strip()[:120])
+    text = text[:a] + body + text[b:]
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    kern = []
+    for nm in sorted(rows) + sorted(reads):
+        src = [p for p in parts if re.match(r"kernel\.def (?:target\(@\w+\) )?export\(\"" + nm + r"\"\)", p)]
+        assert len(src) == 1, nm
+        k = (gen_gemm.xt_rows if nm in rows else gen_gemm.xt_consumer)(src[0].rstrip("\n") + "\n")
+        kern.append((k if nm in rows else k.replace(f"{nm}_xt", f"{nm}_xh")) + "\n")
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(kern) + text[first:], nw, nr
+
+
+def gemm_xt(text):
+    """GEMM_M256_XT (choice prefill.gemm.m256_xt) program rewrite of @llm_advance: the f16 FFN activation goes from the 256-row swiglu GEMM to
+    the 256-row down GEMM of the same `%huge` epoch in tile order (gen_gemm.xt_producer / xt_consumer). Both launches sit in `%huge`
+    leaves and nothing else reads the buffer in such an epoch; the other epoch shapes keep the row order. gfx11 packages only (no gfx12
+    twins). Returns (text, layers)."""
+    import gen_gemm
+    if "_m256_f16o_rdna4\")" in text or "_store_m256_rdna4\")" in text:
+        return text, 0
+    a = text.index("command.def public @llm_advance(")
+    b = text.find("\ncommand.def ", a + 10)
+    b = len(text) if b < 0 else b + 1
+    used = set()
+
+    def sub(m):
+        if re.search(re.escape(m.group("f")) + r"(?![A-Za-z0-9_])", "\n".join(l for l in m.group("mid").split("\n")[1:] if "_m128" not in l and "_row_scale_" not in l
+                     and "_gemm_" not in l and "_mv_" not in l and "g_quant_q8" not in l)):
+            return m.group(0)   # another reader between the two
+        used.update({(m.group("p"), "p"), (m.group("c"), "c")})
+        return f"kernel.launch @{m.group('p')}_xt[{m.group('pa')}{m.group('mid')}kernel.launch @{m.group('c')}_xt[{m.group('ca')}"
+    body, n = _XT_PAIR.subn(sub, text[a:b])
+    n = body.count("_swiglu_m256_f16o_xt[")
+    if not n:
+        return text, 0
+    assert n == body.count("_store_m256_xt["), n
+    text = text[:a] + body + text[b:]
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    kern = []
+    for nm, kind in sorted(used):
+        src = [p for p in parts if re.match(r"kernel\.def (?:target\(@\w+\) )?export\(\"" + nm + r"\"\)", p)]
+        assert len(src) == 1, nm
+        kern.append((gen_gemm.xt_producer if kind == "p" else gen_gemm.xt_consumer)(src[0].rstrip("\n") + "\n") + "\n")
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(kern) + text[first:], n
+
+
 def qg_split_on():
     """QG_SPLIT (choice prefill.fuse.qg_split): fused query+gate projections (attn_gate fused_q) store q and gate straight from the 256-row GEMM's
     epilogue (gen_gemm.qg_split) in whole 256-row epochs; g_split_qgate runs only in the other GEMM epochs."""
@@ -8647,7 +8729,7 @@ if __name__ == "__main__":
         # 1-token decode. SPEC_EXACT=1 keeps the 4-token matvec (decode's rounding) at every width instead.
         # ACT_Q8: the int8 matvec streams weights once per 16 tokens, so the GEMM takes over later (SPEC_MM_FROM).
         MTP_ONLY_Q8 = bool(MBLK_PREP or (PHEAD_ROWS and src_fmt(head_name) == "bf16")) and not TRUNK_Q8
-        mm_from = int(os.environ.get("SPEC_MM_FROM", "17" if USED_MVQ and not MTP_ONLY_Q8 else "5"))
+        mm_from = int(os.environ.get("SPEC_MM_FROM", ("9" if __import__("gen_gemm_mid").enabled() else "17") if USED_MVQ and not MTP_ONLY_Q8 else "5"))
         program = "\n".join(spec) if os.environ.get("SPEC_EXACT") == "1" else gen_draft.small_gemm("\n".join(spec), mm_from)
         # The drafter's catch-up (warm) program only feeds proposals, never the output, so it takes the GEMM from
         # DRAFT_MM_FROM tokens (4 drafting streams commit ~10 tokens per step: DFlash's 33280-wide fc on the f32 4-token
@@ -8890,6 +8972,10 @@ if __name__ == "__main__":
     program = penalty_wiring(program)
     parts.append(program)
     text = "\n".join(parts)
+    if "func.call @g_kv_map(" in text:   # FLASH2_MID's prefetch: the steps of @g_kv_offset as functions
+        import flash2_mid
+        _i = text.index("func.def inline @g_kv_offset(")
+        text = text[:_i] + flash2_mid.page_functions(text[_i:text.index("\n}\n", _i) + 3]) + "\n" + text[_i:]
     if "_attention_flash2_partial\")" in text:   # the blocks a run covers in part: their kernel after each launch
         text = re.sub(r"^( *)kernel\.launch @(\w+)_attention_flash2(_h\d+)?\[(.*)$",
                       r"\g<0>\n\1kernel.launch @\2_attention_flash2_partial\3[\4",
@@ -9099,6 +9185,12 @@ if __name__ == "__main__":
     if gemm_catn_max() >= 2:   # choice prefill.gemm.catn (after cat2, before m256_order)
         text, _ncatn = gemm_catn(text, gemm_catn_max())
         print("catN GEMM runs:", _ncatn)
+    if os.environ.get("GEMM_M256_XT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.m256_xt (before m256_order)
+        text, _nxt = gemm_xt(text)
+        print("tile-ordered FFN activations, layers:", _nxt)
+        if _nxt and os.environ["GEMM_M256_XT"].strip() == "2":
+            text, _nxw, _nxr = gemm_xt_h16(text)
+            print("tile-ordered hidden-state activations: producers", _nxw, "readers", _nxr)
     if os.environ.get("GEMM_M256_ORDER", "").strip():   # choice prefill.gemm.m256_order
         text, _ord = gemm_order(text, os.environ["GEMM_M256_ORDER"])
         print("per-width GEMM order copies:", _ord)
@@ -9130,6 +9222,11 @@ if __name__ == "__main__":
         assert gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "dflash", "SPEC_TREE: DFlash2 drafts"
         text = gen_tree.rewrite(text, V, SEG_MIN if SEG_MIN > 0 else 1 << 18)
         print("tree drafts: top", gen_tree.TOP)
+    import gen_gemm_mid   # choice decode.gemm.mid (GEMM_MID): 16/32-row kernels for the 9-32 token epochs; after every pass that
+    # matches the prefill GEMM blocks (gemm_catn, gemm_order): it wraps their 64-row leaves
+    if gen_gemm_mid.enabled():
+        text, _nmid = gen_gemm_mid.fuse(text, H, V)
+        print("gemm_mid launches:", _nmid)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")

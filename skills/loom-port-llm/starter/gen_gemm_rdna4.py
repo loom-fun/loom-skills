@@ -114,6 +114,17 @@ def f16o_swiglu(cfg=None):
     return "swiglu" in e or bool((cfg or {}).get("rdna4_f16_ffn"))
 
 
+def restructured(k):
+    """choice prefill.gemm.r4_n (GEMM_R4_N): the gfx12 kernel of the Q4_K store / swiglu m256 GEMM from gen_gemm_f16n (bit-exact, same name and signature
+    as the twin), else None. Its padding-tile skip follows the gfx11 text's (GEMM_SKIP_PADDING)."""
+    m = re.match(r'kernel\.def export\("((\w+?)_gemm_q4_k_(store|swiglu)_m256)"\)', k)
+    if not m or os.environ.get("GEMM_R4_N", "0").strip().lower() in ("", "0", "off", "no", "false"):
+        return None
+    import gen_gemm, gen_gemm_f16n
+    t = gen_gemm_f16n.gemm(m.group(3), prefix=m.group(2)).replace(m.group(1) + "_n_rdna4", m.group(1) + "_rdna4")
+    return gen_gemm.skip_padding(t) if "%tile_live" in k else t
+
+
 def with_twins(text):
     """text with `K_rdna4` appended right after every WMMA kernel K (no-op unless enabled())."""
     if not enabled():
@@ -126,7 +137,7 @@ def with_twins(text):
         if p.startswith("kernel.def "):
             k = kernel_text(p)
             if is_wmma(k):
-                tw = twin(k)
+                tw = restructured(k) or twin(k)
                 out.append(tw.rstrip("\n") + "\n\n")
                 if os.environ.get("GEMM_F16O_ON") == "swiglu" and "swiglu" in k.split("\n", 1)[0]:
                     out.append(f16out(tw).rstrip("\n") + "\n\n")
