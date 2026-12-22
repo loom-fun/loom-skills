@@ -68,9 +68,16 @@ def sampling_plan(decode_tps, fast_tps=FAST_DECODE_TPS):
     return (SESSIONS_FAST, REPEAT_FAST) if (decode_tps or 0) > fast_tps else (SESSIONS, 1)
 
 
-def prompts_2k(decode_tps, slow_tps=SLOW_DECODE_TPS):
-    """decode_2k prompts per perf.py run for a model whose published decode rate is decode_tps: SLOW_PROMPTS_2K below slow_tps,
-    else None (perf.py's default, prompt_set.PERF_2K_PROMPTS; unknown = not slow)."""
+def prompts_2k(decode_tps, slow_tps=SLOW_DECODE_TPS, slug=None, root=None):
+    """decode_2k prompts per perf.py run for model SLUG whose published decode rate is decode_tps: its model node's bench.prompts_2k
+    (scope.json of the checkout ROOT, default this one), else SLOW_PROMPTS_2K below slow_tps, else None (perf.py's default,
+    prompt_set.PERF_2K_PROMPTS; unknown = not slow)."""
+    if slug:
+        kb = os.path.join(os.path.abspath(root or REPO), "skills", "loom-kb")
+        read = getattr(_resolver(kb), "bench_settings", None) if os.path.isfile(os.path.join(kb, "resolve.py")) else None
+        own = read(slug, kb).get("bench.prompts_2k") if read else None   # a checkout older than bench choices has none
+        if own:
+            return own["value"]
     return SLOW_PROMPTS_2K if decode_tps and decode_tps < slow_tps else None
 
 
