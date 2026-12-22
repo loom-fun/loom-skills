@@ -79,7 +79,8 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
 
 1. The card is in `.github/nightly-models.json` (card, memory, kit, llama.cpp build; step 2). Run `nightly-gates.yml`
    (it runs on schedule, or `gh workflow run nightly-gates.yml -f models=loom-fun/REPO,... -f level=full`, or label
-   a PR `nightly-gates`).
+   a PR `nightly-gates`). It serves Strix Halo cards only: a card whose entry has `gpus` without `strix-halo` gets its gates from a
+   `devlab-perf` job on its own runner.
    **Wait at least 2 minutes after an upload before dispatching**: runners can still fetch the previous revision of the
    programs. If a run measured old programs, re-dispatch it.
 2. When it finishes, per card, in a directory holding the repo's current `model.json`, `model.json.lock`,

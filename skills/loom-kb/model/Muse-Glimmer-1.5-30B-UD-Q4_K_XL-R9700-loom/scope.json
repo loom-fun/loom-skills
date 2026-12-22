@@ -27,7 +27,7 @@
    "set": {
     "bench.prompts_2k": 2
    },
-   "evidence": "On the R9700 too, prompts 3-4 of prompt_set.DECODE_2K draw the copying reply (Loom's draft acceptance there 0.996 and 1.0). On all four prompts Loom is 29 % slower than llama.cpp, on prompts 1-2 5 % faster: both engines per prompt, with runs and conditions, in this node's README.md (Benchmark)."
+   "evidence": "On the R9700 too, prompts 3-4 of prompt_set.DECODE_2K draw the copying reply (Loom's draft acceptance there 0.996 and 1.0). On all four prompts Loom is 29 % slower than llama.cpp, on prompts 1-2 4.5 % faster: both engines per prompt, with runs and conditions, in this node's README.md (Benchmark)."
   }
  ]
 }
