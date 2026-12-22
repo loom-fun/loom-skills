@@ -99,7 +99,7 @@ def quant_kernel(prefix="g", kb=256):
 """
 
 
-def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", lv=0, late=False, abl=""):
+def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", lv=1, late=True, abl=""):
     """y[row, n] = sum_k x[row, k] w[n, k] of int8 codes. launch(rows, k, n, xq, scales, w[, w2], y) as the f16 twin; scales only for the padding-tile skip.
     lv: lane-vector operand loads (one 16-byte load per lane covers two K substeps; both operands take K in the same permuted order, exact in integers);
     2: the next pair's loads are issued before this pair's WMMAs; 3: only its activation loads.
@@ -439,11 +439,12 @@ _PROV = re.compile(r"^template\.def<@(\w+)> target\(@rdna4\) @\w+\(([^\n]*)\) \{
 
 
 def parse_spec(spec):
-    """'swiglu:128,store_m256:256' ... -> {form: kb}; forms: swiglu, down (store with K = the FFN width), wide (K = hidden: q, gate, k, v), o (any other K)"""
+    """'swiglu:128,store_m256:256' ... -> {form: kb}; forms: swiglu, down (the FFN output), o (the attention output), qg / kv
+    (the projections of the attention input: a launch with a weight of 2 MB or more / only smaller ones; prefill.gemm.catn 4 puts k and v into the qg launch, 2 keeps them apart)"""
     out = {}
     for p in filter(None, (s.strip() for s in spec.split(","))):
         f, _, kb = p.partition(":")
-        assert f in ("swiglu", "down", "wide", "o"), p
+        assert f in ("swiglu", "down", "qg", "kv", "o"), p
         out[f] = int(kb or 256)
     return out
 
@@ -490,6 +491,8 @@ def apply(text, spec, skip):
             kb, xq = forms["swiglu"], "%p7"      # the group's f32 output argument: unused by the f16-output launch
         else:
             form = form_of.get(grp)
+            if form == "wide":
+                form = "qg" if max(int(b) for b in re.findall(r"view<(\d+)xi8>", sig)) >= 2 << 20 else "kv"
             if form not in forms or grp in no_f:
                 continue
             kb, xq = forms[form], "%i8s"
@@ -510,3 +513,36 @@ def apply(text, spec, skip):
         raise SystemExit(f"gen_gemm_i8: no group matched {spec}")
     first = re.search(r"^template\.decl ", text, re.M).start()
     return text[:first] + "".join(t.rstrip("\n") + "\n\n" for t in kernels.values()) + text[first:], n
+
+
+# ======================================================================================================================
+# numpy reference of the same int8 arithmetic (kernel tests, kbench)
+# ======================================================================================================================
+def ref_weights(raw, kb):
+    """Q4_K bytes [n, K / 256 * 144] -> (int8 codes [n, K], column scales [n, K / kb]) as the kernel computes them"""
+    import numpy as np
+    n = raw.shape[0]
+    b = np.ascontiguousarray(raw).view(np.uint8).reshape(n, -1, 144); sb = b.shape[1]; g = kb // 32
+    h = b[..., 0:4].copy().view(np.float16).astype(np.float32); s = b[..., 4:16].reshape(n, sb, 3, 4)
+    ls = np.concatenate([s[:, :, 0] & 63, (s[:, :, 2] & 15) | ((s[:, :, 0] >> 2) & 48)], -1).astype(np.float32) * h[..., :1]
+    mn = np.concatenate([s[:, :, 1] & 63, (s[:, :, 2] >> 4) | ((s[:, :, 1] >> 2) & 48)], -1).astype(np.float32) * h[..., 1:]
+    c = b[..., 16:].reshape(n, sb, 4, 32)
+    q = np.stack([c & 15, c >> 4], 3).reshape(n, sb, 8, 32).astype(np.int32)
+    bd = np.maximum(np.abs(ls * 15 - mn), np.abs(mn)).reshape(n, -1, g).max(-1).clip(1e-30)
+    fx = np.repeat(np.float32(32512.0) / bd, g, 1).reshape(ls.shape)
+    m, o = np.rint(ls * fx).astype(np.int32), np.rint(-mn * fx).astype(np.int32) + 128
+    return ((m[..., None] * q + o[..., None]) >> 8).reshape(n, -1), bd / 127
+
+
+def ref_gemm(x16, inv, raw, kb):
+    """y [rows, n] f64 of the quantizer + GEMM: x16 [rows, K] f16, inv [rows] (scales[:, 1]), raw Q4_K bytes [n, ...]"""
+    import numpy as np
+    rows, K = x16.shape
+    y = x16.astype(np.float32).reshape(rows, -1, kb); mx = np.abs(y).max(-1, keepdims=True).clip(1e-30)
+    t = y * (127 / mx); qx = (np.sign(t) * np.floor(np.abs(t) + 0.5)).reshape(rows, K); sx = mx[..., 0] / 127 * inv[:, None]
+    qw, sw = ref_weights(raw, kb)
+    out = np.zeros((rows, raw.shape[0]))
+    for j in range(K // kb):
+        a = slice(j * kb, (j + 1) * kb)
+        out += (qx[:, a].astype(np.float64) @ qw[:, a].T.astype(np.float64)) * sx[:, j:j + 1] * sw[:, j][None]
+    return out

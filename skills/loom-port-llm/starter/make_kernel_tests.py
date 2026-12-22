@@ -2886,6 +2886,27 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
   check.return
 }}
 """)
+            if kern == f"g_gemm_q4_k_{'swiglu' if swiglu else 'store'}_m256":   # choice prefill.gemm.r4_i8: the int8 WMMA kernels of the package (gfx12 only), the
+                # quantizer launched first as the program does, against numpy's emulation of the same int8 arithmetic (gen_gemm_i8.ref_gemm)
+                import gen_gemm_i8 as _I8
+                for _ik in sorted(set(_re.findall(r'export\("(' + kern + r'(?:_cat\d)?_i8k\d+(?:_f16o)?_rdna4)"\)', _pkg_llm_text() or ""))):
+                    _kb = int(_re.search(r"_i8k(\d+)", _ik).group(1)); _var = _re.search(r"_cat\d|_f16o", _ik)
+                    _src = next(c for c in cases if c.startswith(f"check.case public @{tag}{ {None: '', '_f16o': '_f16o_rdna4'}.get(_var and _var.group(0), _var and _var.group(0)) } {{"))
+                    _dead = _var is not None and _var.group(0) == "_f16o"
+                    _rw = [_I8.ref_gemm(x16d if _dead else x16, scd[:, 1] if _dead else inv, r_.reshape(n_use, -1), _kb) for r_ in ([Wr, Ur] if swiglu else [Wr])]
+                    _yi = ffn_act(_rw[0]) * _rw[1] if swiglu else _rw[0]
+                    _it = 3.0e-3 * float(np.abs(yv).std() + 1e-6)
+                    _c = _src.replace(f"check.case public @{tag}", f"check.case public @{tag}_i8k{_kb}", 1)
+                    _c = _re.sub(r"kernel\.launch @\w+\[", f"kernel.launch @{_ik}[", _c, count=1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", f"atol({_it:.3e}) rtol({'4.0e-3' if swiglu else '2.0e-3'})")
+                    for _f in sorted(set(_re.findall(rf'%e\d* = check\.file\.read\.npy path\("({tag}_\w+)\.npy"\)', _c))):   # every expected output, from the int8 reference
+                        _cj = _re.fullmatch(rf"{tag}_cn(\d)y(\d)", _f)
+                        _cb = [0] + [(n_use // int(_cj.group(1))) // 128 * 128 * j_ for j_ in range(1, int(_cj.group(1)))] + [n_use] if _cj else None
+                        _part = _yi[:, _cb[int(_cj.group(2))]:_cb[int(_cj.group(2)) + 1]] if _cj else _yi
+                        save(f"{_f}_i8k{_kb}", _part.astype(np.float16 if _dead else np.float32)); _c = _c.replace(f'path("{_f}.npy")', f'path("{_f}_i8k{_kb}.npy")')
+                    _qt = f"tensor<{rows * K + rows * K // _kb * 4}xi8>"
+                    _c = _c.replace("  kernel.launch @", f"  %xq = check.generate.fill value(0) : {_qt}\n  kernel.launch @g_quant_i8_{_kb}[%rows, %k](%rows, %k, %x, %s, %xq) : [index, index](index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {_qt})\n  kernel.launch @", 1)
+                    _h, _l = _c.rsplit("  kernel.launch @", 1)
+                    cases.append(_h + "  kernel.launch @" + _l.replace("%n, %x, %s,", "%n, %xq, %s,", 1).replace(f"tensor<{rows}x{K}xf16>", _qt, 1))
             if os.environ.get("KTEST_GEMM_ERR", "0") not in ("", "0"):   # error probe: the case again at 0.3 / 0.1 / 0.03 / 0.01 of its tolerance; the tightest one that passes bounds the error
                 for f in (0.3, 0.1, 0.03, 0.01):
                     cases.append(_case.replace(f"@{tag} {{", f"@{tag}_x{round(f * 100)} {{", 1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", f"atol({tol * f:.3e}) rtol({1.0e-2 * f:.3e})", 1))

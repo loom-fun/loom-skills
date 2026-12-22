@@ -13,9 +13,8 @@ import gen_gemm_i8 as I
 F.ROOT = ROOT
 SHAPES = [("swiglu", 6656, 19968), ("store", 19968, 6656), ("store", 6656, 4096)]
 ROWS = 1024
-VAR = {"p256": {}, "p128": dict(kb=128), "lv1": dict(lv=1), "lv2": dict(lv=2), "lv2_kb128": dict(kb=128, lv=2),
-       "nodec": dict(abl="nodec"), "late": dict(late=True), "lv1l": dict(lv=1, late=True), "lv2l": dict(lv=2, late=True), "lv3l": dict(lv=3, late=True), "lv3l_kb128": dict(lv=3, late=True, kb=128), "lv1l_kb128": dict(lv=1, late=True, kb=128), "nobar": dict(abl="nobar")}
-TESTED = ["lv1l", "lv2", "lv3l", "lv3l_kb128"]
+VAR = {"p256": {}, "p128": dict(kb=128), "lv0": dict(lv=0), "nolate": dict(late=False), "lv2": dict(lv=2), "lv3": dict(lv=3), "nodec": dict(abl="nodec"), "nobar": dict(abl="nobar")}
+TESTED = ["p256", "p128"]
 
 
 def q4k(rng, n, K):
