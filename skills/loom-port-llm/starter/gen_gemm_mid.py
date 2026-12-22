@@ -23,7 +23,7 @@ import gen_head_mid as HD
 V8 = "vector<8xf32>"
 
 
-def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False, XA=1):
+def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False, XA=1, F16O=False):
     sw = mode == "swiglu"
     twelve = gfx == "gfx12"
     W, V = (2, 8) if twelve else (4, 16)          # words / values of one fragment per lane
@@ -57,7 +57,7 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False
   %cnt = index.constant {NT} : index
   %out_tiles = index.div %n, %ctw : index
   kernel.launch.config workgroups(%out_tiles, %c1, %c1) workgroup_size(%cnt, %c1, %c1) : index
-}} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, {", ".join(f"%{w}: buffer" for w in ws)}, %y: buffer) {{
+}} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, {", ".join(f"%{w}: buffer" for w in ws)}, %y: buffer{", %scales_out: buffer" if F16O else ""}) {{
   %rows = index.assume %rows_arg [range(%rows_arg, {M}, 8192), multiple_of(%rows_arg, 16)] : index
   %k = index.assume %k_arg [range(%k_arg, {256 * KS}, 65536), multiple_of(%k_arg, 256)] : index
   %n = index.assume %n_arg [range(%n_arg, {TW}, 262144), multiple_of(%n_arg, {TW})] : index
@@ -276,6 +276,7 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False
                 cur[a] = nm
     A(f"{I}scf.yield " + ", ".join([cur[a] for a in accs] + [n for _, _, _, n in carry]) + f" : {tys}\n  }}")
 
+    yt = "f16" if F16O else "f32"
     # ---- K-slice sum through LDS, row scale, output
     na = len(accs)
     red = max(1, KS - 1) * NW * na * 1024
@@ -299,6 +300,20 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False
     %inverse16 = vector.splat %inverse : vector<16xf32>
     vector.store %inverse16, %inv_view[%ir, %c0] : vector<16xf32>, view<{M}x16xf32>
   }}''')
+    if F16O:   # the f16 result needs no row scale: its consumer reads (1, 1) for a live row (input scale != 0), (0, 0) for a dead one
+        A(f'''  %so_n0 = index.cmp eq, %out_group, %c0 : index
+  %so_act = scalar.andi %so_n0, %writer : i1
+  scf.if %so_act {{
+    %so_r = index.assume %wid [range(%wid, 0, {M - 1}), lt(%wid, %rows)] : index
+    %so_none = scalar.constant 0.0 : f32
+    %so_one = scalar.constant 1.0 : f32
+    %so_in = view.load %s_view[%so_r, %c0] : view<[%rows]x2xf32> -> f32
+    %so_live = scalar.cmpf one, %so_in, %so_none : f32
+    %so_val = scf.select %so_live, %so_one, %so_none : f32
+    %so_view = buffer.view %scales_out[%origin] : buffer -> view<[%rows]x2xf32>
+    view.store %so_val, %so_view[%so_r, %c0] : f32, view<[%rows]x2xf32>
+    view.store %so_val, %so_view[%so_r, %c1] : f32, view<[%rows]x2xf32>
+  }}''')
     for i in range(na):
         A(f"  %ai{i} = index.constant {i} : index")
     if KS > 1:
@@ -311,9 +326,9 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False
     A(f'''  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   scf.if %ks_zero {{
     %y_layout = encoding.layout.strided [%ystr, %c1] : encoding<layout>
-    %four = index.constant 4 : offset
+    %four = index.constant {2 if F16O else 4} : offset
     %tile_offset = index.scale %out_origin, %four : index, offset -> offset
-    %y_view = buffer.view %y[%tile_offset] : buffer -> view<{M}x{TW}xf32, %y_layout>''')
+    %y_view = buffer.view %y[%tile_offset] : buffer -> view<{M}x{TW}x{yt}, %y_layout>''')
     for m in range(MF):
         A(f"    %inv{m} = vector.fragment.load<result> %inv_view[%mf{m}, %c0] shape [%c16, %c16] : view<{M}x16xf32> -> {V8}")
     for s in range(KS - 1):
@@ -333,7 +348,7 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False
             if sw:
                 A(f"    %sg{c}_{m} = vector.siluf<afn> %o0{c}_{m} : {V8}\n    %act{c}_{m} = vector.mulf %sg{c}_{m}, %o1{c}_{m} : {V8}")
                 v = f"%act{c}_{m}"
-            A(f"    vector.fragment.store<result> {v}, %y_view[%mf{m}, %oc{c}] shape [%c16, %c16] : {V8}, view<{M}x{TW}xf32, %y_layout>")
+            A(f"    vector.fragment.store<result> {v}, %y_view[%mf{m}, %oc{c}] shape [%c16, %c16] : {V8}, view<{M}x{TW}x{yt}, %y_layout>")
     A("  }\n  kernel.return\n}\n")
     return "\n".join(L)
 
@@ -413,6 +428,10 @@ TARGETS = (("gfx11", ""),) + ((("gfx12", "_rdna4"),) if _rdna4() else ())
 _L = re.compile(r"^(?P<grp>( *)// dual-group: rdna4 [^\n]*\n)?(?P<ind> *)kernel\.launch @g_gemm_q4_k_(?P<mode>store|swiglu)\[%tp, (?P<nv>%\w+)\]"
                 r"\(%tp, (?P<kv>%\w+), (?P<nv2>%\w+), (?P<rest>.*)$(?(grp)\n(?P<rs>[^\n]*)\n *// dual-group: end$)", re.M)
 
+F16O = os.environ.get("GEMM_MID_F16O", "0").strip().lower() not in ("", "0", "false", "no", "off")   # choice decode.gemm.mid_f16o
+if F16O:   # the row scale of a swiglu result that follows its launch belongs to the match
+    _L = re.compile(_L.pattern[:-1] + r"|(?P<rs2>\n(?P=ind)kernel\.launch @g_row_scale_f16\w*\[[^\n]*)?)", re.M)
+_RS = re.compile(r"kernel\.launch @g_row_scale_f16\w*\[%t\]\(.*, (?P<nv>%\w+), (?P<y>%\w+), (?P<s>%\w+), (?P<y16>%\w+)\) : ")
 _ARGS = re.compile(r"(?P<x>%\w+), (?P<s>%\w+), (?P<w>%\w+), (?P<y>%\w+)\) : \[index, index\]\(index, index, index, buffer, buffer, (?P<wt>view<\d+xi8>), buffer\)$")
 _BETWEEN = re.compile(r"^\s*(?:\}|\} else \{|scf\.if %\w+ \{|%\w+ = index\.constant \d+ : index|%\w+ = index\.cmp \w+, %t, %\w+ : index|"
                       r"kernel\.launch @g_(?:gemm|mv)_\w+\[.*)?$")
@@ -454,15 +473,23 @@ def fuse(text, H=0, V=0):
             K, N = con.get(kv), con.get(nv)
             if nv != nv2 or not K or not N or K % 256 or N % 32 or K < 512:
                 return m.group(0)
+            rs2 = (m.group("rs2") or "") if F16O else ""
+            f16 = _RS.search(rs or rs2) if F16O and mode == "swiglu" else None
+            if f16 and rest.split(") : ")[0].endswith(", " + f16.group("y")) and f16.group("nv") == nv:
+                a, t = rest.split(") : ")
+                rest = f"{a[:a.rindex(', ')]}, {f16.group('y16')}, {f16.group('s')}) : {t[:-1]}, buffer)"
+                rs = ""
+            else:
+                f16 = None
             n += 1
             lead, run = runs.get(m.start(), (m, [m]))
             i2, i4 = ind + "  ", ind + "    "
             ws = tuple(con[r.group("nv")] for r in run)
             N = sum(ws)
-            nm = f"{mode}_cat{len(ws)}" if len(ws) > 1 else mode
+            nm = f"{mode}_cat{len(ws)}" if len(ws) > 1 else mode + "_f16o" * bool(f16)
             for M in (16, 32):
                 for gfx, tw in TARGETS:
-                    kernels[f"{G.PREFIX}_mid_q4_k_{nm}_m{M}_k{K}_n{N}{tw}"] = (mode, M, gfx, shape(mode, K, N, M, gfx, len(ws)), ws)
+                    kernels[f"{G.PREFIX}_mid_q4_k_{nm}_m{M}_k{K}_n{N}{tw}"] = (mode, M, gfx, dict(shape(mode, K, N, M, gfx, len(ws)), F16O=bool(f16)), ws)
             pre = (f"{ind}%mid16_{n}_c = index.constant 16 : index\n{ind}%mid32_{n}_c = index.constant 32 : index\n"
                    f"{ind}%mid16_{n} = index.cmp ule, %t, %mid16_{n}_c : index\n{ind}%mid32_{n} = index.cmp ule, %t, %mid32_{n}_c : index\n")
             if lead.start() != m.start():   # its projection ran in the leader's launch
@@ -477,6 +504,8 @@ def fuse(text, H=0, V=0):
                 a = _ARGS.match(rest)
                 rest = f"{a.group('x')}, {a.group('s')}, {a.group('w')}, {a.group('y')}{args}) : [index, index](index, index, index, buffer, buffer, {a.group('wt')}, buffer{tys})"
             base, tail = f"{G.PREFIX}_mid_q4_k_{nm}", f"_k{K}_n{N}[%tp, {nv}](%tp, {kv}, {nv}, {rest}"
+            if rs2 and not f16:   # not its result's row scale: keep it behind every leaf
+                rs = rs2.replace("\n", "\n", 1)
             return (f"{pre}{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{base}_m16{tail}{rs}\n{ind}}} else {{\n"
                     f"{i2}scf.if %mid32_{n} {{\n{i4}kernel.launch @{base}_m32{tail}{rs}\n{i2}}} else {{\n{m.group(0)}\n{i2}}}\n{ind}}}")
         prog = _L.sub(sub, prog)

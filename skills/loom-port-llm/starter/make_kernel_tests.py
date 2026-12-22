@@ -2963,7 +2963,7 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
 # are launched and the rows past M must stay untouched. choice decode.head.mid (gen_head_mid.py): the head's f16 gather and its partials.
 def mid_cases():
     txt = _pkg_llm_text() or ""
-    names = sorted(set(_re.findall(r'export\("(g_mid_q4_k_(store|swiglu)_m(\d+)_k(\d+)_n(\d+))"\)', txt)))
+    names = sorted(set(_re.findall(r'export\("(g_mid_q4_k_(store|swiglu|swiglu_f16o)_m(\d+)_k(\d+)_n(\d+))"\)', txt)))
     V = cfg["vocab"]
     q4 = [n for n, t in T.items() if t.tensor_type.name.lower() == "q4_k" and nd(t) == 2 and int(t.shape[1]) >= 512]
     n_use, rows = 256, 64
@@ -3016,14 +3016,23 @@ def mid_cases():
         x16 = r.standard_normal((rows, K)).astype(np.float16); inv = r.uniform(0.25, 2.0, rows).astype(np.float32)
         yv = (x16.astype(np.float64) @ W.astype(np.float64).T) * inv[:, None]
         tag = "mid_" + nm[len("g_mid_q4_k_"):]
-        save(tag + "_x", x16); save(tag + "_s", np.stack([np.ones(rows, np.float32), inv], 1)); save(tag + "_w", Wr)
+        s_in = np.stack([np.ones(rows, np.float32), inv], 1)
+        s_in[5, 0] = 0.0   # a dead row (read by the f16-output kernels, choice decode.gemm.mid_f16o)
+        save(tag + "_x", x16); save(tag + "_s", s_in); save(tag + "_w", Wr)
         wd, wa, wt = f'  %w = check.file.read.npy path("{tag}_w.npy") : {ty(Wr)}\n', "%w", ty(Wr)
-        if mode == "swiglu":
+        f16o = mode == "swiglu_f16o"
+        if mode != "store":
             Ur, U = rows_of(K, 1); Ur = np.ascontiguousarray(Ur).reshape(-1); save(tag + "_u", Ur)
             yv = ffn_act(yv) * ((x16.astype(np.float64) @ U.astype(np.float64).T) * inv[:, None])
             wd += f'  %u = check.file.read.npy path("{tag}_u.npy") : {ty(Ur)}\n'; wa += ", %u"; wt += ", " + ty(Ur)
-        e = np.full((rows, ys), 7.0, np.float32); e[:M, :n_use] = yv[:M]; save(tag + "_y", e)
-        tol = 3.0e-2 * float(np.abs(yv).std() + 1e-6); YT = f"tensor<{rows}x{ys}xf32>"
+        e = np.full((rows, ys), 7.0, np.float32); e[:M, :n_use] = yv[:M]; e = e.astype(np.float16) if f16o else e; save(tag + "_y", e)
+        tol = 3.0e-2 * float(np.abs(yv).std() + 1e-6); YT = f"tensor<{rows}x{ys}x{'f16' if f16o else 'f32'}>"
+        so_rd = so_ck = so_a = so_t = ""
+        if f16o:
+            so = np.full((rows, 2), 7.0, np.float32); so[:M] = 1.0; so[5] = 0.0; save(tag + "_so", so); ST = f"tensor<{rows}x2xf32>"
+            so_rd = f'  %eso = check.file.read.npy path("{tag}_so.npy") : {ST}\n  %so = check.generate.fill value(7.0) : {ST}\n'
+            so_ck = f"  check.expect.close actual(%so) expected(%eso) atol(0.0) rtol(0.0) nan(different) : {ST}\n"
+            so_a, so_t = ", %so", f", {ST}"
         yield f"""check.case public @{tag} {{
   %rows = check.literal value({rows}) : index
   %k = check.literal value({K}) : index
@@ -3032,9 +3041,9 @@ def mid_cases():
   %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
 {wd}  %e = check.file.read.npy path("{tag}_y.npy") : {YT}
   %y = check.generate.fill value(7.0) : {YT}
-  kernel.launch @{nm}[%rows, %n](%rows, %k, %n, %x, %s, {wa}, %y) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {wt}, {YT})
+{so_rd}  kernel.launch @{nm}[%rows, %n](%rows, %k, %n, %x, %s, {wa}, %y{so_a}) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {wt}, {YT}{so_t})
   check.expect.close actual(%y) expected(%e) atol({tol:.3e}) rtol(1.0e-2) nan(different) : {YT}
-  check.return
+{so_ck}  check.return
 }}
 """
     if 'export("g_head_gather16")' not in txt:
