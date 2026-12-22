@@ -780,6 +780,20 @@ def patch_control(text, cfg, draft):
       %ad_word = scf.select %ad_full, %ad_capped, %c0_i32 : i32
       view.store %ad_word, %ad_view[%ad_slot] : i32, view<{ADAPT_ROWS}xi32>
 """ if ADAPT_LOW else ""
+    # a span without drafts (a prompt being read) starts its row at the shallow depth: a request never inherits the depth of the row's last reply,
+    # which would change its epochs' shapes, so its rounding, from one identical request to the next
+    adapt_reset = f"""    %ar_idle = scalar.cmpi eq, %credit, %c0_i32 : i32
+    scf.if %ar_idle {{
+      %ar_row = view.load %requests[%sr, 3] : view<[%plan_extent]x9xi32> -> i32
+      %ar_mask = scalar.constant {ADAPT_ROWS - 1} : i32
+      %ar_slot0 = scalar.andi %ar_row, %ar_mask : i32
+      %ar_slot1 = scalar.assume %ar_slot0 [range(%ar_slot0, 0, {ADAPT_ROWS - 1})] : i32
+      %ar_slot = index.cast %ar_slot1 : i32 to index
+      %ar_at = index.constant {ADAPT_STATE + 12} : offset
+      %ar_view = buffer.view %control_state[%ar_at] : buffer -> view<{ADAPT_ROWS}xi32>
+      view.store %c0_i32, %ar_view[%ar_slot] : i32, view<{ADAPT_ROWS}xi32>
+    }}
+""" if ADAPT_LOW else ""
     mrope = bool((cfg.get("vision") or {}).get("mrope"))
     source_step = 1 if mrope else 2   # text-only ports advance the opaque source position by 2 per input
     # sampling records move behind the larger control header
@@ -844,7 +858,7 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
 {L1}    %flags = view.load %requests[%sr, 6] : view<[%plan_extent]x9xi32> -> i32
     %credit = view.load %requests[%sr, 7] : view<[%plan_extent]x9xi32> -> i32
     %speculative = scalar.cmpi ne, %credit, %c0_i32 : i32
-{mark_ir}    %credit_bits = scalar.shli %credit, %c8_i32 : i32
+{mark_ir}{adapt_reset}    %credit_bits = scalar.shli %credit, %c8_i32 : i32
     %spec_bits = scalar.ori %credit_bits, %c4_i32 : i32
     %marked = scalar.ori %flags, %spec_bits : i32
     %spec_flags = scf.select %mark_spec, %marked, %flags : i32
