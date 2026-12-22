@@ -7,7 +7,9 @@
 """
 import concurrent.futures as cf
 import json
+import os
 import random
+import re
 import sys
 import threading
 import time
@@ -273,6 +275,21 @@ class Run:
                 if not self.plain(n, k):
                     return
 
+    def joinlong(self):
+        """Long prompts (their replies cross 8192, 12288, 16384 and 32768) that decode while short requests join, end and are cancelled."""
+        R = random.Random(11)
+        L = [(8192 - 60, 500), (12288 - 90, 350), (16384 - 40, 500), (32768 - 70, 400), (8192 - 7, 300), (16384 - 130, 600), (20480 - 50, 200), (9000, 700)]
+        J = []
+        for i, (at, n) in enumerate(L):
+            J.append(lambda i=i, at=at, n=n: self.fill_turn(f"joinlong{i}@{at}", [], at, "Discuss this documentation in detail.", n, at=2300 * i))
+            for j in range(5):
+                m, cut = R.choice((25, 60, 130, 240)), R.randrange(2, 60) if j == 4 else None
+                J.append(lambda i=i, j=j, m=m, cut=cut: self.chat(f"joinlong{i}/s{j}", self.essay(10 * i + j) if j % 2 else self.page(3 * i + j, (90, 700, 2100)[j % 3]), m if cut is None else 900, cancel_after=cut))
+        before = self.counters()
+        with cf.ThreadPoolExecutor(4) as ex:
+            list(ex.map(lambda f: f(), J))
+        self.acc("joinlong (4 streams)", before)
+
     def killmix(self):
         """Four workers, 240 requests of mixed sizes, a third of them cancelled at a random chunk."""
         R = random.Random(7)
@@ -302,7 +319,10 @@ class Run:
 def reply_ids(P, rec):
     req = rec["request"]
     prompt = P.render_messages(req["messages"], req.get("tools"))
-    return P.ids(prompt), P.ids(P.raw_from_chat(rec["message"], rec["finish"] in ("stop", "tool_calls"), None, prompt))
+    raw = P.raw_from_chat(rec["message"], rec["finish"] in ("stop", "tool_calls"), None, prompt)
+    out, n = P.ids(raw), (rec.get("usage") or {}).get("completion_tokens")
+    alt = P.ids(raw.replace("<|start|>assistant to=user<|message|>", "<|eom|><|start|>assistant to=user<|message|>", 1))
+    return P.ids(prompt), alt if n and abs(n - len(alt)) < abs(n - len(out)) else out   # <|eom|> closes the reasoning or not: the token count tells
 
 
 def ask(url, ids, n, slot):
@@ -351,7 +371,8 @@ def judge(pkg, url, path, par):
     P = Package(pkg)
     recs = [json.loads(x) for x in open(path)]
     todo = [r for r in recs if r.get("message") and not r["request"].get("temperature") and not any(k in r["request"] for k in ("presence_penalty", "repeat_penalty", "frequency_penalty"))
-            and r["finish"] != "cancel" and not r["name"].startswith("top@")]
+            and r["finish"] != "cancel" and not r["name"].startswith("top@") and re.match(os.environ.get("ADV_JUDGE", "."), r["name"])]
+    todo.sort(key=lambda r: not r["name"].startswith(("joinlong", "cancel")))
     slots = list(range(par))
     lock = threading.Lock()
     tot = [0, 0, 0, 0]

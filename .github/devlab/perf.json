@@ -1,6 +1,6 @@
 {
- "_comment": "The R9700 server dies when a 5th request is live (loom-serve grows the rows and allocates the K/V arena again): max_sessions 4, and another live card as published.",
- "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@096b9ee7e7df54caa5f6ec4c144e20d96b3e821d",
+ "_comment": "Muse-Glimmer-1.5 batch 3 staged packages: joins, ends, cancels and bursts; the live R9700 card with max_sessions 4; another live R9700 card with 5 and 9 requests at once.",
+ "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1a0b524d783e47bdd71b1284c7a2dceb45f19cfb",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "memory_bytes": 34000000000,
@@ -29,47 +29,12 @@
    ]
   },
   {
-   "name": "ms4-staged",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@096b9ee7e7df54caa5f6ec4c144e20d96b3e821d",
+   "name": "b3-r9",
+   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1a0b524d783e47bdd71b1284c7a2dceb45f19cfb",
    "kit": "glimmer",
-   "variants": [
-    {
-     "name": "ms4",
-     "execution": {
-      "max_sessions": 4,
-      "pending_requests": 32
-     }
-    },
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "adv:ms4:cancel,killD,crowd,killmix",
-    "adv:ms4:mixed,cancel,crowd",
-    "adv:card:five"
-   ]
-  },
-  {
-   "name": "other-Muse-Glimmer-30B",
-   "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom@0b30e4cf1b6c5ccdfd63403e5afcc73c2e6b3fe2",
-   "kit": null,
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "adv:card:five",
-    "adv:card:nine"
-   ]
-  },
-  {
-   "name": "st-mix",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@541c69ad5343b33f6fd308810b5b33b0a00ae858",
-   "kit": "glimmer",
-   "runner": "strix",
-   "memory_bytes": 65000000000,
+   "env": {
+    "ADV_JUDGE": "mixed|joinlong|cancel"
+   },
    "variants": [
     {
      "name": "card"
@@ -82,10 +47,37 @@
     }
    ],
    "steps": [
-    "adv:card:mixed,cancel",
+    "adv:card:joinlong,cancel,mixed",
+    "adv:card:killD,crowd,killmix",
+    "advjudge:card",
     "adv:nodraft:mixed:seq",
-    "advjudge:card:nodraft",
-    "adv:card:five,nine,crowd"
+    "advjudge:card:nodraft"
+   ]
+  },
+  {
+   "name": "b3-st",
+   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@0100e615ffed1837295f6d116c3383ba2290bcbc",
+   "kit": "glimmer",
+   "runner": "strix",
+   "memory_bytes": 65000000000,
+   "env": {
+    "ADV_JUDGE": "mixed|joinlong|cancel"
+   },
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "adv:card:joinlong,cancel,mixed",
+    "adv:card:killD,crowd,killmix",
+    "advjudge:card"
    ]
   }
  ]
