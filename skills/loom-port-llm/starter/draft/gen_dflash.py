@@ -241,6 +241,12 @@ def split_enabled(F):
     return DFL_SPLITS > 0 and (DFL_SPLIT_WINDOW or not (F["window"] or 0) and not F.get("conv"))
 
 
+def small_split(F):
+    """Partials only in matvec epochs (up to 16 block tokens): a windowed drafter's prepared cohorts reach 512 spans, and a partial buffer
+    for all of them is 6 GB of program scratch (the R9700 card does not load)."""
+    return split_enabled(F) and bool(F["window"] or F.get("conv"))
+
+
 def ctx_split_kernel(F, QH, KVH, D, POSB, g):
     """g_dfl_ctx_split: the context part of the draft attention, split-K (see DFL_SPLITS)."""
     S, TQ, KU, GQ, DPL = DFL_SPLITS, DFL_TQ, DFL_KU, QH // KVH, D // 32
@@ -840,7 +846,10 @@ kernel.def export("g_dfl_attention") @g_dfl_attention(%tokens: index) {{
 }
 """).replace("  %zero_f = scalar.constant 0.0 : f32\n  %neg", "  %zero_f = scalar.constant 0.0 : f32\n  %one_f = scalar.constant 1.0 : f32\n  %neg", 1))
     if split_enabled(F):
+        whole = T[-1]
         T[-1] = split_combine(T[-1], QH, KVH, D)
+        if small_split(F):   # large cohorts keep the per-token kernel: their partials would need 0.5 MB per block token
+            T[-1] = T[-1].replace('"g_dfl_attention"', '"g_dfl_attention_sp"').replace("@g_dfl_attention(", "@g_dfl_attention_sp(") + whole
         T.append(ctx_split_kernel(F, QH, KVH, D, POSB, g))
     # ---- residual add + rmsnorm (draft layers; no post norms)
     T.append(f"""
@@ -1694,11 +1703,11 @@ def programs(g):
     MR = g["MROPE"]
     rpos = "%rinfo" if MR else "%info"
     SPLIT = split_enabled(F)
-    split_bufs = (f"""  %dpacc_bytes = index.constant {F["heads"] * DFL_SPLITS * F["head_dim"] * 4} : offset
-  %dpacc_size = index.scale %t, %dpacc_bytes : index, offset -> offset
+    split_bufs = (f"""{"  %dp_c16 = index.constant 16 : index" + chr(10) if small_split(F) else ""}  %dpacc_bytes = index.constant {F["heads"] * DFL_SPLITS * F["head_dim"] * 4} : offset
+{"  %dp_rows = index.min %t, %dp_c16 : index" + chr(10) if small_split(F) else ""}  %dpacc_size = index.scale {"%dp_rows" if small_split(F) else "%t"}, %dpacc_bytes : index, offset -> offset
   %dpacc = buffer.alloca<global> align(256) %dpacc_size : buffer
   %dpml_bytes = index.constant {F["heads"] * DFL_SPLITS * 8} : offset
-  %dpml_size = index.scale %t, %dpml_bytes : index, offset -> offset
+  %dpml_size = index.scale {"%dp_rows" if small_split(F) else "%t"}, %dpml_bytes : index, offset -> offset
   %dpml = buffer.alloca<global> align(256) %dpml_size : buffer
 """ if SPLIT else "")
 
@@ -1860,7 +1869,13 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
                  + f"""  %dl_{l} = index.constant {l} : index
   kernel.launch @g_dfl_q_prep[%t](%t, %q, %dqn_{l}, {rpos}) : [index](index, buffer, view<{F['head_dim']}xf32>, buffer)
   kernel.launch @g_dfl_block_kv[%t](%t, %k, %dkn_{l}, {rpos}) : [index](index, buffer, view<{F['head_dim']}xf32>, buffer)
-""" + (f"""  kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %origins, %arena, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+""" + (f"""  scf.if %mm {{
+    kernel.launch @g_dfl_attention[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }} else {{
+    kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %origins, %arena, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @g_dfl_attention_sp[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }}
+""" if small_split(F) else f"""  kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %origins, %arena, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_dfl_attention[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
 """ if SPLIT else f"""  kernel.launch @g_dfl_attention[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
 """) + scaled("o", "%nDQ") + L(b + "attn_output.weight", "o", f"%do_{l}", "y", "%nDQ", "%nH", QD))
