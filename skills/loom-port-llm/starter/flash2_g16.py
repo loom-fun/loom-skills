@@ -8,9 +8,13 @@ FLASH2_G16 is a comma list, applied after flash2_peel.py (which leaves a hot loo
   lazy  the O^T rescale runs only when a query column's running max changed (flash2_trim.lazy; same results, bit for bit).
   x2    the scores stay unscaled and one fused multiply-add per score feeds a base-2 exponential: exp2(s c - max c), c = log2(e) / sqrt(head_dim)
         (three instructions fewer per score; moves the last bit of the weights, so the partial kernel must take it too: it does).
+  pp    (with hot) the hot loop carries the page numbers of its keys: the page-table loads of tile kt + 1 are in flight during tile kt, so a tile
+        waits for one global round trip (its K/V) instead of two dependent ones (same results, bit for bit).
 """
 import math
 import re
+
+POS_BYTES = None
 
 HOT = re.compile(r"^(?P<ind> *)%m_hot, %l_hot, (?P<outs>[^=]*) = scf\.for %kt = \[%c0 to %kt_hot step %c1\]\((?P<args>.*)\) -> \((?P<types>.*)\) \{$")
 
@@ -65,6 +69,63 @@ def hot(text):
     return "\n".join(out)
 
 
+def pages(text):
+    lines = text.split("\n")
+    hi = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("%m_hot, %l_hot, ") and "[%kt_edge to %kt_hot step" in ln)
+    ind = re.match(r" *", lines[hi]).group(0)
+    end = next(i for i in range(hi + 1, len(lines)) if lines[i] == ind + "}")
+    body = lines[hi + 1:end]
+    ks = sorted({m.group(1) for ln in body for m in [re.search(r"%k_offset(\d*) = func\.call @g_kv_offset\(%origins, %row, %kp\1, %blocks, %k_plane, %pool\)", ln)] if m})
+    assert ks
+    pre = f"""{ind}%pp_c1 = index.constant 1 : index
+{ind}%pp_c16 = index.constant 16 : index
+{ind}%pp_stride = index.constant 40 : offset
+{ind}%pp_pb = index.constant {POS_BYTES} : offset
+{ind}%pp_rec_off = index.scale %row, %pp_stride : index, offset -> offset
+{ind}%pp_rec = buffer.view %origins[%pp_rec_off] : buffer -> view<5xi64>
+{ind}%pp_m64 = view.load %pp_rec[4] : view<5xi64> -> i64
+{ind}%pp_mb = scalar.assume %pp_m64 [range(%pp_m64, 0, 9223372036854775807)] : i64
+{ind}%pp_mo = index.cast %pp_mb : i64 to offset
+{ind}%pp_map = buffer.view %origins[%pp_mo] : buffer -> view<[%blocks]xi32>
+{ind}%pp_last = index.sub %blocks, %pp_c1 : index
+{ind}%pp_kpl = index.mul %k_plane, %pool : index
+{ind}%pp_vpl = index.mul %v_plane, %pool : index"""
+    def load(k, kt, sfx, ind):
+        off = {"": "%c0"}.get(k) or f"%pp_spo{k}"
+        return f"""{ind}%pp_tf{k}{sfx} = index.madd {kt}, %ckt, %key_low : index
+{ind}%pp_kq{k}{sfx} = index.add %st_key, {off} : index
+{ind}%pp_kr{k}{sfx} = index.add %pp_tf{k}{sfx}, %pp_kq{k}{sfx} : index
+{ind}%pp_in{k}{sfx} = index.cmp ule, %pp_kr{k}{sfx}, %pos_last : index
+{ind}%pp_ks{k}{sfx} = scf.select %pp_in{k}{sfx}, %pp_kr{k}{sfx}, %pos_last : index
+{ind}%pp_pv{k}{sfx} = index.div %pp_ks{k}{sfx}, %pp_c16 : index
+{ind}%pp_pg{k}{sfx} = index.assume %pp_pv{k}{sfx} [range(%pp_pv{k}{sfx}, 0, %pp_last), lt(%pp_pv{k}{sfx}, %blocks)] : index
+{ind}%pp_ph{k}{sfx} = view.load %pp_map[%pp_pg{k}{sfx}] : view<[%blocks]xi32> -> i32"""
+    b = "\n".join(body)
+    spo = {k: re.search(rf"%spo{k} = index\.constant (\d+) : index", b).group(1) for k in ks if k}
+    pre += "".join(f"\n{ind}%pp_spo{k} = index.constant {v} : index" for k, v in spo.items())
+    for k in ks:
+        pre += "\n" + load(k, "%kt_edge", "_p", ind)
+        for w in "kv":
+            pat = re.compile(rf"^( *)%{w}_offset{k} = func\.call @g_kv_offset\(%origins, %row, %kp{k}, %blocks, %{w}_plane, %pool\) : [^\n]*$", re.M)
+            b, n = pat.subn(lambda m, w=w, k=k: "\n".join(m.group(1) + x for x in (
+                f"%pp_{w}a{k} = scalar.assume %pp_cy{k} [range(%pp_cy{k}, 0, 134217727)] : i32", f"%pp_{w}b{k} = index.cast %pp_{w}a{k} : i32 to index",
+                f"%pp_{w}c{k} = index.mul %pp_{w}b{k}, %pp_c16 : index", f"%pp_{w}d{k} = index.rem %kp{k}, %pp_c16 : index",
+                f"%pp_{w}e{k} = index.add %pp_{w}c{k}, %pp_{w}d{k} : index", f"%pp_{w}f{k} = index.add %pp_{w}pl, %pp_{w}e{k} : index",
+                f"%{w}_offset{k} = index.scale %pp_{w}f{k}, %pp_pb : index, offset -> offset")), b)
+            assert n == 1, (w, k)
+    bar = "kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)"
+    i = b.index(bar); i = b.index("\n", i) + 1
+    bi = ind + "  "
+    b = b[:i] + f"{bi}%pp_next = index.add %kt, %pp_c1 : index\n" + "\n".join(load(k, "%pp_next", "_n", bi) for k in ks) + "\n" + b[i:]
+    y = re.search(r"^ *scf\.yield %m_new, %l_new,[^\n]*$", b, re.M).group(0)
+    v, t = y.split(" : ", 1)
+    b = b.replace(y, v + "".join(f", %pp_ph{k}_n" for k in ks) + " : " + t + ", i32" * len(ks), 1)
+    m = re.match(r"^(.*?) = scf\.for (.*)\) -> \((.*)\) \{$", lines[hi])
+    head = (m.group(1) + "".join(f", %pp_r{k}" for k in ks) + " = scf.for " + m.group(2) + "".join(f", %pp_cy{k} = %pp_ph{k}_p : i32" for k in ks)
+            + ") -> (" + m.group(3) + ", i32" * len(ks) + ") {")
+    return "\n".join(lines[:hi] + [pre, head] + b.split("\n") + lines[end:])
+
+
 def exp2(text, dim):
     c = math.log2(math.e) / math.sqrt(dim)
     sc = re.findall(r"^ *(%sc\d+\w*) = vector\.mulf (%\w+), %scale_v : vector<8xf32>\n", text, re.M)
@@ -82,9 +143,11 @@ def exp2(text, dim):
                         "  %x2_cv = vector.splat %x2_c : vector<8xf32>\n") + text[at:]
 
 
-def trim(text, spec, dim):
+def trim(text, spec, dim, pos_bytes=None):
+    global POS_BYTES
+    POS_BYTES = pos_bytes
     opts = [o.strip() for o in spec.split(",") if o.strip()]
-    assert set(opts) <= {"hot", "lazy", "x2"}, spec
+    assert set(opts) <= {"hot", "lazy", "x2", "pp"}, spec
     if "hot" in opts:
         text = hot(text)
     if "lazy" in opts:
@@ -107,6 +170,8 @@ def trim(text, spec, dim):
                     + f"{ind}  scf.yield {', '.join(x[1] + '_z' for x in r)} : {ty}\n{ind}}} else {{\n{ind}  scf.yield {', '.join(x[2] for x in r)} : {ty}\n{ind}}}\n")
         text, n = pat.subn(one, text)
         assert n >= 1
+    if "pp" in opts:
+        text = pages(text)
     if "x2" in opts:
         text = exp2(text, dim)
     return text

@@ -644,7 +644,7 @@ CHOICE("prefill.attn.flash2_pf", "bool", False, "FLASH2_PF", experiment=True, do
 CHOICE("prefill.attn.flash2_g16", "str", None, "FLASH2_G16", from_pr="g15-r9700prefill",
        doc="gfx12 twin of the generic flash2 kernel (head_dim 64 / 128), comma list (flash2_g16.py): hot (window masks and key validity only in the first "
            "key tile of the loop, bit-exact), lazy (output rescale only when a column's max changed, bit-exact), x2 (scale and natural exponential folded "
-           "into one fused multiply-add and a base-2 exponential: moves the last bit).", **_FLR4)
+           "into one fused multiply-add and a base-2 exponential: moves the last bit), pp (the page numbers of the next key tile load during this one, bit-exact).", **_FLR4)
 CHOICE("prefill.attn.flash2_kt256", "int", None, "FLASH2_KT256", per_target=True,
        doc="Keys per tile of the gfx11 head_dim-256 flash2s kernel (None: 32). 16: 208 VGPRs / 33 KB LDS, two 12-wave workgroups per WGP "
            "instead of one (G = 6): the second workgroup hides the first's exposed K/V load latency (Qwen3.8-27B Strix: kernel -21 % at 32k, prefill 32k +2.8 %).", **_FL)

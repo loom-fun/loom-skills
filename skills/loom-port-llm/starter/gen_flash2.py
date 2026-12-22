@@ -958,7 +958,7 @@ if os.environ.get("FLASH2_PEEL", "1") == "1" and not EDGE_ZERO and NF <= 8:   # 
     text = peel_last_tile(text)
 if R4 and os.environ.get("FLASH2_G16", "") not in ("", "0") and NF <= 8:   # gfx12 twin trims of the generic kernel (flash2_g16.py)
     from flash2_g16 import trim as trim_g16
-    text = trim_g16(text, os.environ["FLASH2_G16"], D)
+    text = trim_g16(text, os.environ["FLASH2_G16"], D, KVH * D * 2)
 # The listed tile's first token is a loaded value, which the compiler takes as lane-dependent; broadcasting it from lane 0 keeps the
 # kernel as it was before the tile lists. Measured: head_dim 256 with 16 output fragments per wave (Bolt-E4B, unpeeled) +1-2 %;
 # the peeled kernels (head_dim 128, TS 1-2) +-0.5 %. FLASH2_ENTRY=bcast / plain forces either.
