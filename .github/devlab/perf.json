@@ -5,11 +5,11 @@
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15 step lane round 1: overlapped launches (k + v matvec beside q + gate; o weights read during attention)",
+ "_comment": "g15 step lane round 3: the drafter's window attention split-K, norm + quantize fused",
  "jobs": [
   {
    "prompts_2k": 2,
-   "name": "g15st-r1r",
+   "name": "g15st-r3r",
    "variants": [
     {
      "name": "card"
@@ -35,9 +35,9 @@
      ]
     },
     {
-     "name": "kv",
+     "name": "ds",
      "build": {
-      "STEP_OVERLAP": "kv"
+      "DFL_SPLIT_WINDOW": "1"
      },
      "build_args": [
       "--draft-depth",
@@ -57,9 +57,10 @@
      ]
     },
     {
-     "name": "kvo",
+     "name": "dsq",
      "build": {
-      "STEP_OVERLAP": "kv,o"
+      "DFL_SPLIT_WINDOW": "1",
+      "NORM_QUANT_FUSE": "1"
      },
      "build_args": [
       "--draft-depth",
@@ -80,17 +81,18 @@
     }
    ],
    "steps": [
-    "timeline:kvo",
-    "timeline:kv",
+    "timeline:base:dec2k",
+    "timeline:dsq:dec2k,dec",
     "perf:base:1",
-    "perf:kv:1",
-    "perf:kvo:1",
-    "perf:kvo:1",
-    "perf:kv:1",
+    "perf:ds:1",
+    "perf:dsq:1",
+    "perf:dsq:1",
+    "perf:ds:1",
     "perf:base:1",
     "perf:base:1",
-    "perf:kv:1",
-    "perf:kvo:1"
+    "perf:ds:1",
+    "perf:dsq:1",
+    "ktest:dsq"
    ]
   },
   {
@@ -98,7 +100,7 @@
    "runner": "strix",
    "memory_bytes": 65000000000,
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
-   "name": "g15st-r1s",
+   "name": "g15st-r3s",
    "variants": [
     {
      "name": "card"
@@ -124,9 +126,9 @@
      ]
     },
     {
-     "name": "kv",
+     "name": "ds",
      "build": {
-      "STEP_OVERLAP": "kv"
+      "DFL_SPLIT_WINDOW": "1"
      },
      "build_args": [
       "--drafter",
@@ -146,9 +148,10 @@
      ]
     },
     {
-     "name": "kvo",
+     "name": "dsq",
      "build": {
-      "STEP_OVERLAP": "kv,o"
+      "DFL_SPLIT_WINDOW": "1",
+      "NORM_QUANT_FUSE": "1"
      },
      "build_args": [
       "--drafter",
@@ -169,17 +172,18 @@
     }
    ],
    "steps": [
-    "timeline:kvo",
-    "timeline:kv",
+    "timeline:base:dec2k",
+    "timeline:dsq:dec2k,dec",
     "perf:base:1",
-    "perf:kv:1",
-    "perf:kvo:1",
-    "perf:kvo:1",
-    "perf:kv:1",
+    "perf:ds:1",
+    "perf:dsq:1",
+    "perf:dsq:1",
+    "perf:ds:1",
     "perf:base:1",
     "perf:base:1",
-    "perf:kv:1",
-    "perf:kvo:1"
+    "perf:ds:1",
+    "perf:dsq:1",
+    "ktest:dsq"
    ]
   }
  ]
