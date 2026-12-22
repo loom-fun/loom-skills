@@ -174,6 +174,11 @@ credit in bits 8-15; plan word 4 holds the packed cursor (`encode_epoch`).
 - `spec` (gates.sh quick/full, and port.sh's smoke stage): the same package with `draft_depth 0`
   (`model_target.json`, same compiled program) is the reference; every completion (greedy, seeded sampling,
   tool calls, reasoning, a 1k-token prompt) must be identical. `spec_check.py compare` also prints acceptance.
+- `spec` at level full adds seven 400-token replies after 16K and 32K documents. Long-context attention cuts the keys into chunks; a chunk picked
+  by the span's first token is wrong for the tokens behind a chunk edge, and only replies that cross several edges show it.
+- A kernel that serves a whole span from its leader must take its work range from every token of the span: the first key from the lowest
+  window start, the last from the span's last live position. Its kernel test puts an edge inside the span and fills scratch with garbage,
+  because a zero-filled buffer hides a part that was never computed.
 - `agent` runs with drafting on: multi-turn tool loops with history reuse.
 
 ## Limits and next levers
