@@ -6,17 +6,23 @@ group instead of one per 16 values), activation fragments straight from global m
 The weights' f16 rounding and the order of K inside and between WMMAs are the twin's, so the results are bit-identical."""
 
 
-def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=False, meta="@g_k_metadata"):
-    """xt: the activations are in tile order (gen_gemm.xt_consumer): [256-row tile][64-column step][256 rows][64 columns]."""
+def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=False, big=False, meta="@g_k_metadata"):
+    """xt: the activations are in tile order (gen_gemm.xt_consumer): [256-row tile][64-column step][256 rows][64 columns].
+    big: 512 x 64 tiles (swiglu 512 x 32), K step 256: a decoded weight serves twice the rows (rows a multiple of 512)."""
     two = mode == "swiglu"
+    BM = 512 if big else 256
     TN, NW, TW, KS = (64 if two else 128), (2 if two else 1), 128, 128
+    if big:
+        TN, TW, KS = TN // 2, 64, 256
+        assert not xt
     RF = rf
     CF = cf or (2 if two else 4)
-    WC, WR = TN // (16 * CF), 256 // (16 * RF)
+    WC, WR = TN // (16 * CF), BM // (16 * RF)
     NT = WC * WR * 32
     H = NT // TW            # staging threads per weight row
-    G = 4 // H              # 32-value groups per thread and step
-    assert H in (2, 4)
+    G = KS // 32 // H       # 32-value groups per thread and step
+    assert H in (2, 4, 8) and G in (1, 2)
+    CBM = 'c512' if big else 'c256'
     PX = (KS * 2 + pad) // 2   # f16 elements per LDS row
     name = f"{prefix}_gemm_q4_k_{mode}_m256_n_rdna4"
     ws = ["w", "w2"][:NW]
@@ -25,14 +31,14 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
     A = L.append
     A(f'''kernel.def target(@rdna4) export("{name}") @{name}(%rows: index, %n: index) {{
   %c1 = index.constant 1 : index
-  %c256 = index.constant 256 : index
+  %{CBM} = index.constant {BM} : index
   %cnt = index.constant {NT} : index
   %tn = index.constant {TN} : index
-  %row_tiles = index.div %rows, %c256 : index
+  %row_tiles = index.div %rows, %{CBM} : index
   %out_tiles = index.div %n, %tn : index
   kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
 }} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, {", ".join(f"%{w}: buffer" for w in ws)}, %y: buffer) {{
-  %rows = index.assume %rows_arg [range(%rows_arg, 256, 8192), multiple_of(%rows_arg, 256)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, {BM}, 8192), multiple_of(%rows_arg, {BM})] : index
   %k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index
   %n = index.assume %n_arg [range(%n_arg, {TN}, 262144), multiple_of(%n_arg, {TN})] : index
   %origin = index.constant 0 : offset
@@ -50,8 +56,8 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
   %c32 = index.constant 32 : index
   %c128 = index.constant 128 : index
   %c256 = index.constant 256 : index
-  %tn = index.constant {TN} : index
-  %row_tile_count = index.div %rows, %c256 : index
+{'  %c512 = index.constant 512 : index' + chr(10) if big else ''}  %tn = index.constant {TN} : index
+  %row_tile_count = index.div %rows, %{CBM} : index
   %out_tile_count = index.div %n, %tn : index
   %row_group_id = kernel.workgroup.id<x> : index
   %out_group_id = kernel.workgroup.id<y> : index
@@ -66,11 +72,11 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
   %wave_row_group = index.div %sg, %cwc : index
   %wave_col_group = index.rem %sg, %cwc : index
   %wave_row_value = index.mul %wave_row_group, %cwr : index
-  %wave_row = index.assume %wave_row_value [range(%wave_row_value, 0, {256 - 16 * RF})] : index
+  %wave_row = index.assume %wave_row_value [range(%wave_row_value, 0, {BM - 16 * RF})] : index
   %wave_cols = index.constant {16 * CF} : index
   %wave_col_value = index.mul %wave_col_group, %wave_cols : index
   %wave_col = index.assume %wave_col_value [range(%wave_col_value, 0, {TN - 16 * CF})] : index
-  %row_origin = index.mul %row_group, %c256 : index
+  %row_origin = index.mul %row_group, %{CBM} : index
   %out_origin = index.mul %out_group, %tn : index
   %blocks = index.div %k, %c256 : index
   %row_bytes = index.scale %blocks, %sb_bytes : index, offset -> offset
@@ -97,9 +103,9 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
     for wi in range(NW):
         for c in range(CF):
             A(f"  %wcc{wi}{c} = index.constant {wi * TN + 16 * c} : index\n  %wcol{wi}{c} = index.add %wave_col, %wcc{wi}{c} : index")
-    for kk in range(8):
+    for kk in range(KS // 16):
         A(f"  %fk{kk} = index.constant {16 * kk} : index")
-    A(f"""  %inv_item = index.rem %workitem, %c256 : index
+    A(f"""  %inv_item = index.rem %workitem, %{CBM} : index
   %ch = index.constant {H} : index
   %cg32 = index.constant {32 * G} : index
   %cg = index.constant {G} : index
@@ -116,19 +122,20 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
   %wsel = scf.select %w_is_up, %w2, %w : buffer""")
     else:
         A("  %w_out_row_value = index.add %out_origin, %stage_row : index")
-    A("""  %w_out_row = index.assume %w_out_row_value [lt(%w_out_row_value, %n)] : index
+    A(f"""  %w_out_row = index.assume %w_out_row_value [lt(%w_out_row_value, %n)] : index
+  %cks = index.constant {KS} : index
   %w_row_origin = index.scale %w_out_row, %row_bytes : index, offset -> offset
   %zero8 = vector.splatf 0.0 : vector<8xf32>
   %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
   %nibble_mask = vector.splati 252645135 : vector<8xi32>
-  %steps = index.div %k, %c128 : index
+  %steps = index.div %k, %cks : index
   %steps_m1 = index.sub %steps, %c1 : index""")
     wsrc = "%wsel" if two else "%w"
 
     def loads(s, step):
         """header and the 32-byte page(s) of this thread's groups at K step `step` (half a superblock: groups 4 (step % 2) + part_g ..)"""
-        t = f"""    %sb{s} = index.div {step}, %c2 : index
-    %hf{s} = index.rem {step}, %c2 : index
+        t = f"""    %sb{s} = index.div {step}, %{'c1' if big else 'c2'} : index
+    %hf{s} = index.rem {step}, %{'c1' if big else 'c2'} : index
     %bo{s}_a = index.scale %sb{s}, %sb_bytes : index, offset -> offset
     %bo{s} = index.add %w_row_origin, %bo{s}_a : offset
     %hv{s} = buffer.view {wsrc}[%bo{s}] : buffer -> view<4xi32>
@@ -148,7 +155,7 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
     tys = ["vector<8xf32>"] * len(accs) + [c[2] for c in car]
     A("  " + ", ".join([f"%o{a}" for a in accs] + [f"%unused_{i}" for i in range(len(car))]) + " = scf.for %step = [%c0 to %steps step %c1](" +
       ", ".join([f"%i{a} = %init : vector<8xf32>" for a in accs] + [f"{n} = {v.format('p')} : {t}" for n, v, t in car]) + ") -> (" + ", ".join(tys) + ") {")
-    A("    %hf = index.rem %step, %c2 : index\n    %gb_a = index.mul %hf, %c4 : index\n    %gb = index.add %gb_a, %part_g : index")
+    A(f"    %hf = index.rem %step, %{'c1' if big else 'c2'} : index\n    %gb_a = index.mul %hf, %c4 : index\n    %gb = index.add %gb_a, %part_g : index")
     for g in range(G):
         A(f"""    %gi{g} = index.constant {g} : index
     %gr{g}_v = index.add %gb, %gi{g} : index
@@ -175,7 +182,7 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
     A("    %k_next_raw = index.add %step, %c1 : index\n    %k_next = index.min %k_next_raw, %steps_m1 : index")
     if not late:
         A(loads("n", "%k_next"))
-    A("    %kbase = index.mul %step, %c128 : index")
+    A("    %kbase = index.mul %step, %cks : index")
     cur = {a: f"%i{a}" for a in accs}
     if xt:
         A("""    %xt_so = index.scale %step, %xt_step : index, offset -> offset
@@ -183,7 +190,7 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
     %xt_o1 = index.add %xt_o0, %xt_half : offset
     %xt_v0 = buffer.view %x[%xt_o0] : buffer -> view<256x64xf16>
     %xt_v1 = buffer.view %x[%xt_o1] : buffer -> view<256x64xf16>""")
-    for kk in range(8):
+    for kk in range(KS // 16):
         A(f"    %kg{kk} = index.add %kbase, %fk{kk} : index")
         for r in range(RF):
             A(f"    %l{r}_{kk} = vector.fragment.load<lhs> %xt_v{kk // 4}[%wave_row{r}, %fk{kk % 4}] shape [%c16, %c16] : view<256x64xf16> -> vector<8xf16>" if xt else
@@ -206,19 +213,19 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
         A(loads("n", "%k_next"))
     A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
     A("    scf.yield " + ", ".join([cur[a] for a in accs] + [v.format("n") for _, v, _ in car]) + " : " + ", ".join(tys) + "\n  }")
-    A(f"""  %inv_view = buffer.view %w_stage[%origin] : buffer -> view<256x16xf32>
+    A(f"""  %inv_view = buffer.view %w_stage[%origin] : buffer -> view<{BM}x16xf32>
   %inv_row_value = index.add %row_origin, %inv_item : index
   %inv_row = index.assume %inv_row_value [lt(%inv_row_value, %rows)] : index
   %inverse = view.load %s_view[%inv_row, %c1] : view<[%rows]x2xf32> -> f32
   %inverse16 = vector.splat %inverse : vector<16xf32>
-  vector.store %inverse16, %inv_view[%inv_item, %c0] : vector<16xf32>, view<256x16xf32>
+  vector.store %inverse16, %inv_view[%inv_item, %c0] : vector<16xf32>, view<{BM}x16xf32>
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)""")
     for r in range(RF):
-        A(f"  %inv{r} = vector.fragment.load<result> %inv_view[%wave_row{r}, %c0] shape [%c16, %c16] : view<256x16xf32> -> vector<8xf32>")
+        A(f"  %inv{r} = vector.fragment.load<result> %inv_view[%wave_row{r}, %c0] shape [%c16, %c16] : view<{BM}x16xf32> -> vector<8xf32>")
     A(f"""  %y_layout = encoding.layout.strided [%n, %c1] : encoding<layout>
   %tile_first = index.madd %row_origin, %n, %out_origin : index
   %tile_offset = index.scale %tile_first, %four : index, offset -> offset
-  %y_view = buffer.view %y[%tile_offset] : buffer -> view<256x{TN}xf32, %y_layout>""")
+  %y_view = buffer.view %y[%tile_offset] : buffer -> view<{BM}x{TN}xf32, %y_layout>""")
     for r in range(RF):
         for c in range(CF):
             if two:
@@ -228,6 +235,6 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=Fals
   %v{r}{c} = vector.mulf %sg{r}{c}, %u{r}{c} : vector<8xf32>""")
             else:
                 A(f"  %v{r}{c}_s = vector.mulf %o0r{r}c{c}, %inv{r} : vector<8xf32>\n  %v{r}{c} = vector.addf %v{r}{c}_s, %zero8 : vector<8xf32>")
-            A(f"  vector.fragment.store<result> %v{r}{c}, %y_view[%wave_row{r}, %wcol0{c}] shape [%c16, %c16] : vector<8xf32>, view<256x{TN}xf32, %y_layout>")
+            A(f"  vector.fragment.store<result> %v{r}{c}, %y_view[%wave_row{r}, %wcol0{c}] shape [%c16, %c16] : vector<8xf32>, view<{BM}x{TN}xf32, %y_layout>")
     A("  kernel.return\n}\n")
     return "\n".join(L)

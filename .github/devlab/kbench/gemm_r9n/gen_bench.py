@@ -13,7 +13,7 @@ import gen_gemm_f16n as N
 F.ROOT = ROOT
 SHAPES = [("swiglu", 6656, 19968), ("store", 19968, 6656), ("store", 6656, 4096)]
 ROWS = 1024
-KW = {"n": {}, "nearly": dict(late=False), "snake": dict(order="snake"), "cr": dict(order="cr"), "xt": dict(xt=True), "r1": dict(rf=1, order="cr"), "r1sn": dict(rf=1, order="snake")}
+KW = {"n": {}, "nearly": dict(late=False), "snake": dict(order="snake"), "cr": dict(order="cr"), "xt": dict(xt=True), "t512": dict(big=True), "r1": dict(rf=1, order="cr"), "r1sn": dict(rf=1, order="snake")}
 
 
 def q4k(rng, n, K):
@@ -86,7 +86,7 @@ def tests(d):
     out = []; rng = np.random.default_rng(3); rows = 512
     for mode, K, n in (("store", 6656, 256), ("swiglu", 6656, 128), ("store", 19968, 128)):
         t = f"t_{mode}_{K}"; ws = ["%w", "%u"][:2 if mode == "swiglu" else 1]
-        out += [rename(twin(mode), t + "_twin"), rename(N.gemm(mode), t + "_n"), rename(N.gemm(mode, xt=True), t + "_xt")]
+        out += [rename(twin(mode), t + "_twin"), rename(N.gemm(mode), t + "_n"), rename(N.gemm(mode, xt=True), t + "_xt"), rename(N.gemm(mode, big=True), t + "_big")]
         for i in range(len(ws)):
             np.save(os.path.join(d, f"{t}_{i}.npy"), q4k(rng, n, K))
         x = rng.standard_normal((rows, K)).astype(np.float16)
@@ -103,6 +103,8 @@ def tests(d):
                    launch(t + "_twin", K, n, rows, ws, "%e") + launch(t + "_n", K, n, rows, ws, "%y") +
                    f'  %xt = check.file.read.npy path("{t}_xt.npy") : tensor<{rows}x{K}xf16>\n  %yt = check.generate.fill value(3.0) : tensor<{rows}x{n}xf32>\n' +
                    launch(t + "_xt", K, n, rows, ws, "%yt").replace("%n, %x, ", "%n, %xt, ") +
+                   f"  %yb = check.generate.fill value(4.0) : tensor<{rows}x{n}xf32>\n" + launch(t + "_big", K, n, rows, ws, "%yb") +
+                   f"  check.expect.approximate actual(%yb) expected(%e) atol(0.0) rtol(0.0) nan(different) : tensor<{rows}x{n}xf32>, tensor<{rows}x{n}xf32>\n" +
                    f"  check.expect.approximate actual(%yt) expected(%e) atol(0.0) rtol(0.0) nan(different) : tensor<{rows}x{n}xf32>, tensor<{rows}x{n}xf32>\n" +
                    f"  check.expect.approximate actual(%y) expected(%e) atol(0.0) rtol(0.0) nan(different) : tensor<{rows}x{n}xf32>, tensor<{rows}x{n}xf32>\n  check.return\n}}\n")
     return out
