@@ -105,9 +105,8 @@ def bench(d, v):
 """)
         else:
             out.append(i8(mode, kn, **o))
-            out.append(head + f"""  %x = check.generate.random.uniform seed(%seed) range(-100 to 100) : tensor<{ROWS}x{K}xi8>
-  %sx = check.generate.fill value(0.01) : tensor<{ROWS}x{K // kb}xf32>
-  kernel.launch @{kn}[%rows, %n](%rows, %k, %n, %x, %sx, %s, {wa}, %y) : [index, index](index, index, index, tensor<{ROWS}x{K}xi8>, tensor<{ROWS}x{K // kb}xf32>, tensor<{ROWS}x2xf32>, {wt}, tensor<{ROWS}x{N}xf32>)
+            out.append(head + f"""  %x = check.generate.random.uniform seed(%seed) range(-100 to 100) : tensor<{ROWS * K + ROWS * K // kb * 4}xi8>
+  kernel.launch @{kn}[%rows, %n](%rows, %k, %n, %x, %s, {wa}, %y) : [index, index](index, index, index, tensor<{ROWS * K + ROWS * K // kb * 4}xi8>, tensor<{ROWS}x2xf32>, {wt}, tensor<{ROWS}x{N}xf32>)
 """)
         out.append(f"  check.return\n}}\ncheck.benchmark<@{kn}_case> @{kn}_bm\n")
     if o is not None and not [k for k in o if k != "kb"]:   # the quantizer itself
@@ -118,9 +117,8 @@ def bench(d, v):
   %k = check.literal value({K}) : index
   %s = check.generate.fill value(1.0) : tensor<{ROWS}x2xf32>
   %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<{ROWS}x{K}xf16>
-  %q = check.generate.fill value(0) : tensor<{ROWS}x{K}xi8>
-  %sx = check.generate.fill value(0.0) : tensor<{ROWS}x{K // kb}xf32>
-  kernel.launch @g_quant_i8_{kb}[%rows, %k](%rows, %k, %x, %s, %q, %sx) : [index, index](index, index, tensor<{ROWS}x{K}xf16>, tensor<{ROWS}x2xf32>, tensor<{ROWS}x{K}xi8>, tensor<{ROWS}x{K // kb}xf32>)
+  %q = check.generate.fill value(0) : tensor<{ROWS * K + ROWS * K // kb * 4}xi8>
+  kernel.launch @g_quant_i8_{kb}[%rows, %k](%rows, %k, %x, %s, %q) : [index, index](index, index, tensor<{ROWS}x{K}xf16>, tensor<{ROWS}x2xf32>, tensor<{ROWS * K + ROWS * K // kb * 4}xi8>)
   check.return
 }}
 check.benchmark<@q_{K}_case> @q_{K}_bm
@@ -163,11 +161,10 @@ def tests(d):
   %x = check.file.read.npy path("{kn}_x.npy") : tensor<{rows}x{K}xf16>
   %s = check.file.read.npy path("{kn}_s.npy") : tensor<{rows}x2xf32>
 {decl}  %e = check.file.read.npy path("{kn}_y.npy") : tensor<{rows}x{n}xf32>
-  %q = check.generate.fill value(0) : tensor<{rows}x{K}xi8>
-  %sx = check.generate.fill value(0.0) : tensor<{rows}x{K // kb}xf32>
+  %q = check.generate.fill value(0) : tensor<{rows * K + rows * K // kb * 4}xi8>
   %y = check.generate.fill value(0.0) : tensor<{rows}x{n}xf32>
-  kernel.launch @g_quant_i8_{kb}[%rows, %k](%rows, %k, %x, %s, %q, %sx) : [index, index](index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, tensor<{rows}x{K}xi8>, tensor<{rows}x{K // kb}xf32>)
-  kernel.launch @k{kn}[%rows, %n](%rows, %k, %n, %q, %sx, %s, {", ".join(f"%w{i}" for i in range(len(bs)))}, %y) : [index, index](index, index, index, tensor<{rows}x{K}xi8>, tensor<{rows}x{K // kb}xf32>, tensor<{rows}x2xf32>, {", ".join(f"tensor<{b.size}xi8>" for b in bs)}, tensor<{rows}x{n}xf32>)
+  kernel.launch @g_quant_i8_{kb}[%rows, %k](%rows, %k, %x, %s, %q) : [index, index](index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, tensor<{rows * K + rows * K // kb * 4}xi8>)
+  kernel.launch @k{kn}[%rows, %n](%rows, %k, %n, %q, %s, {", ".join(f"%w{i}" for i in range(len(bs)))}, %y) : [index, index](index, index, index, tensor<{rows * K + rows * K // kb * 4}xi8>, tensor<{rows}x2xf32>, {", ".join(f"tensor<{b.size}xi8>" for b in bs)}, tensor<{rows}x{n}xf32>)
   check.expect.approximate actual(%y) expected(%e) atol({3e-3 * float(y.std()):.3e}) rtol(2.0e-3) nan(different) : tensor<{rows}x{n}xf32>, tensor<{rows}x{n}xf32>
   check.return
 }}

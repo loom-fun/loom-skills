@@ -11,7 +11,7 @@ quant_kernel(): f16 row-scaled activations + scales -> codes and block scales. g
 
 
 def quant_kernel(prefix="g", kb=256):
-    """x16 [rows, k] f16 with row factor scales[row, 1] -> xq [rows, k] i8, sx [rows, k / kb] f32 (the row factor folded in). 8 lanes per 256 values
+    """x16 [rows, k] f16 with row factor scales[row, 1] -> xq: codes [rows, k] i8, then at byte rows * k the block scales [rows, k / kb] f32 (the row factor folded in). 8 lanes per 256 values
     (each its 32), 256-thread workgroups of 32 superblocks."""
     name = f"{prefix}_quant_i8_{kb}"
     dists = [1, 2, 4] if kb == 256 else [1, 2]
@@ -29,7 +29,7 @@ def quant_kernel(prefix="g", kb=256):
   %sbp = index.add %sbt, %c31 : index
   %wgs = index.div %sbp, %c32 : index
   kernel.launch.config workgroups(%wgs, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-}} launch(%rows_arg: index, %width_arg: index, %x: buffer, %scales: buffer, %xq: buffer, %sx: buffer) {{
+}} launch(%rows_arg: index, %width_arg: index, %x: buffer, %scales: buffer, %xq: buffer) {{
   %rows = index.assume %rows_arg [range(%rows_arg, 1, 8192)] : index
   %width = index.assume %width_arg [range(%width_arg, 256, 262144), multiple_of(%width_arg, 256)] : index
   %zero = index.constant 0 : offset
@@ -65,7 +65,10 @@ def quant_kernel(prefix="g", kb=256):
   %sv = buffer.view %scales[%zero] : buffer -> view<[%rows]x2xf32>
   %qv = buffer.view %xq[%zero] : buffer -> view<[%gt]x8xi32>
   %sxn = index.div %gt, %clanes : index
-  %sxv = buffer.view %sx[%zero] : buffer -> view<[%sxn]xf32>
+  %kb1 = index.constant 1 : offset
+  %cells = index.mul %rows, %width : index
+  %sx_off = index.scale %cells, %kb1 : index, offset -> offset
+  %sxv = buffer.view %xq[%sx_off] : buffer -> view<[%sxn]xf32>
   %h = vector.load %xv[%b, %c0] : view<[%gt]x32xf16> -> vector<32xf16>
   %f = vector.extf %h : vector<32xf16> to vector<32xf32>
   %a = vector.absf %f : vector<32xf32>
@@ -96,7 +99,7 @@ def quant_kernel(prefix="g", kb=256):
 
 
 def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
-    """y[row, n] = sum_k x[row, k] w[n, k] of int8 codes. launch(rows, k, n, xq, sx, scales, w[, w2], y); scales only for the padding-tile skip."""
+    """y[row, n] = sum_k x[row, k] w[n, k] of int8 codes. launch(rows, k, n, xq, scales, w[, w2], y) as the f16 twin; scales only for the padding-tile skip."""
     two = mode == "swiglu"
     TN = 64 if two else 128               # output columns per tile and weight
     NW = 2 if two else 1
@@ -122,7 +125,7 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
   %row_tiles = index.div %rows, %c256 : index
   %out_tiles = index.div %n, %tn : index
   kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%cnt, %c1, %c1) : index
-}} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %xq: buffer, %sx: buffer, %scales: buffer, {", ".join(f"%{w}: buffer" for w in ws)}, %y: buffer) {{
+}} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %xq: buffer, %scales: buffer, {", ".join(f"%{w}: buffer" for w in ws)}, %y: buffer) {{
   %rows = index.assume %rows_arg [range(%rows_arg, 256, 8192), multiple_of(%rows_arg, 256)] : index
   %k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index
   %n = index.assume %n_arg [range(%n_arg, {TN}, 262144), multiple_of(%n_arg, {TN})] : index
@@ -173,7 +176,9 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
   %row_bytes = index.scale %blocks, %sb_bytes : index, offset -> offset
   %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>
   %nsx = index.mul %blocks, %cnb : index
-  %sx_view = buffer.view %sx[%origin] : buffer -> view<[%rows]x[%nsx]xf32>
+  %cells = index.mul %rows, %k : index
+  %sx_off = index.scale %cells, %one_off : index, offset -> offset
+  %sx_view = buffer.view %xq[%sx_off] : buffer -> view<[%rows]x[%nsx]xf32>
   %w_bytes = index.constant {TW * PX} : offset
   %w_stage = buffer.alloca<workgroup> align(16) %w_bytes : buffer
   %w_stage_st = buffer.view %w_stage[%origin] : buffer -> view<{TW}x{PX // 4}xi32>
