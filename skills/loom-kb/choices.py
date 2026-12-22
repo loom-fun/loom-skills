@@ -1261,10 +1261,10 @@ CHOICE("draft.depth.adaptive_up", "int", None, "SPEC_ADAPT_UP", kernels=[], rows
 CHOICE("draft.depth.adaptive_run", "int", None, "SPEC_ADAPT_RUN", kernels=[], rows=ROWS_DECODE,
        doc="With draft.depth.adaptive_low: how many such epochs in a row start the deep depth (default 2: one fully accepted step in prose "
            "rarely starts predictable text).")
-CHOICE("draft.propose.max_spans", "int", 32, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",),
+CHOICE("draft.propose.max_spans", "int", 0, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans): a proposal stage's scratch holds one "
            "full-vocabulary logits row per draft. Drafting spans of one epoch never exceed the preset's rows; spans past the cap commit one "
-           "token without drafts (same output). On a fixed pool loom-serve reserves the largest declared stage at load: Muse-Glimmer-1.5 on the "
+           "token without drafts (same output). 0: no cap up to draft depth 7, 32 above it. On a fixed pool loom-serve reserves the largest declared stage at load: Muse-Glimmer-1.5 on the "
            "R9700, depth 7, 163840 context, 512 spans -> 4: workspace 3.89 -> 1.34 GB, GPU memory in use 33.99 -> 31.44 of 34.21 GB. "
            "Control glue only (prepare.loom).")
 CHOICE("draft.gate.occ_pad", "bool", False, "SPEC_OCC_PAD", enc=("1", "0"), kernels=[], rows=ROWS_STREAMS,
