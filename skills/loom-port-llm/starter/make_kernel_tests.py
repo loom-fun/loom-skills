@@ -60,6 +60,8 @@ def vec(t, v):   # a tensor that is not a matrix: as recorded, flattened only wh
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
 from formats import local_config  # noqa: E402
 cfg = local_config(cfg, sys.argv[1])   # a package's llm_config.json names its files (parameter/<name>)
+# the drafting settings: the config's (a package's llm_config.json) or build.py's LLM_DRAFT (a pre-build cfg.json); before the first case that reads them
+cfg.setdefault("draft", json.loads(os.environ.get("LLM_DRAFT") or "null"))
 from qwen4exp import gen_qwen4exp  # noqa: E402
 if cfg.get("arch") == gen_qwen4exp.ARCH and not gen_qwen4exp.applies(cfg):   # the generic generator's keys, as build.py fills them
     gen_qwen4exp.generic(cfg)   # (gdn.output_gate "sigmoid", qkv_gate, hc, ...): the references follow the built kernels
@@ -1499,8 +1501,6 @@ def seg_case(li):
   check.return
 }}
 """)
-# the drafting settings: the config's (a package's llm_config.json) or build.py's LLM_DRAFT (a pre-build cfg.json)
-cfg.setdefault("draft", json.loads(os.environ.get("LLM_DRAFT") or "null"))
 if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"):   # combine's gate input: none here
     seg_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or []) | set(cfg.get("recurrent_layers", []))][0])
 # 3e. long-context decode/verify through the MMA tile (attn_rules.DSPLIT, gen_flash2.py role dsplit): one epoch of four
