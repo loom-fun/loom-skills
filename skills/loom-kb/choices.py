@@ -252,6 +252,25 @@ CHOICE("decode.attn.segment.min_ctx", "int", 8192, "SEG_MIN", rows=["decode_32k"
        doc="Visible keys from which the segment path applies.")
 CHOICE("decode.attn.segment.max_tokens", "int", None, "SEG_TS_MAX", rows=["decode_32k"], kernels=["g_attention_split"], dynamic=True,
        doc="Longest segment (tokens read together); unset: 3 at head_dim 128, else 64.")
+CHOICE("decode.attn.dsplit", "bool", False, "ATTN_DSPLIT", rows=["decode_32k"], kernels=["g_attention_split", "g_attention_combine", "g_attention_dsplit"],
+       from_pr="opt/g15-dec32k",
+       doc="Drafting builds of the segment path (head_dim 64/128, <= 2 KV heads, attention output gate): tokens at position >= "
+           "decode.attn.segment.min_ctx run their full layers' attention as split-K partials through the flash2 MMA tile "
+           "(g_attention_dsplit, absolute key chunks: a drafted token equals the undrafted one); the combine folds them. "
+           "Muse-Glimmer-1.5-30B on Strix Halo decode_32k 25.8 -> 34.5 tok/s, full gates PASS (run 50917291712).")
+CHOICE("decode.attn.dsplit.sliding", "bool", False, "ATTN_DSPLIT_SWA", rows=["decode_32k"], kernels=["g_attention_split", "g_attention_combine", "g_attention_dsplit"],
+       from_pr="opt/g15-dec32k", doc="decode.attn.dsplit takes the sliding-window layers too (the window's keys in absolute chunks of "
+                                     "decode.attn.dsplit.sliding_chunk).")
+CHOICE("decode.attn.dsplit.sliding_chunk", "int", 256, "ATTN_DSPLIT_SWA_C", rows=["decode_32k"], kernels=["g_attention_dsplit", "g_attention_combine"],
+       from_pr="opt/g15-dec32k", doc="Keys per split of a sliding layer's window under decode.attn.dsplit.sliding (a multiple of 32).")
+CHOICE("decode.attn.dsplit.min_chunk", "int", 256, "ATTN_DSPLIT_CMIN", rows=["decode_32k"], kernels=["g_attention_dsplit", "g_attention_combine"],
+       from_pr="opt/g15-dec32k", doc="Smallest full-layer split (keys) of decode.attn.dsplit; the split doubles until 64 cover the position.")
+CHOICE("decode.attn.dsplit.heads_per_wave", "int", 0, "ATTN_DSPLIT_HPW", rows=["decode_32k"], kernels=["g_attention_dsplit"],
+       from_pr="opt/g15-dec32k",
+       doc="Span mode of decode.attn.dsplit: a wave's 16 MMA columns are 16 / N consecutive tokens of a verification span times N "
+           "query heads (one workgroup per span); 0: aligned 16-position blocks, one column per token.")
+CHOICE("decode.attn.dsplit.prefetch", "bool", False, "ATTN_DSPLIT_PF", rows=["decode_32k"], kernels=["g_attention_dsplit"],
+       from_pr="opt/g15-dec32k", doc="The next K/V tile's loads in flight during this tile's math in g_attention_dsplit (measured a tie).")
 CHOICE("decode.attn.kv_once.d256_nodraft", "bool", False, "ATTN_GQA_D256_ND", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
        from_pr="minicpmv47-opt",
        doc="head_dim 256 carries the K/V-once body in non-drafting packages too (gen_llm.gqa_d256_nodraft; attn_rules.gqa gives it drafting packages only, "

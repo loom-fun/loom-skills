@@ -1,5 +1,5 @@
 {
- "_comment": "dec32k lane: long-context decode/verify attention through the MMA tile, span mode (ATTN_DSPLIT + SWA + HPW 2) vs the live card: kernel tests, ABBA perf, 4 streams; full gates on ds4.",
+ "_comment": "dec32k lane, confirmation on the branch head: the model node's decode.attn.dsplit choices (span mode, sliding layers too) built from the branch kit with no env (node) vs the live card: kernel tests, ABBA perf short and long, 4 streams; a sliding chunk of 128 keys (nodec128); full gates on node.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,17 +7,35 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "ds4-ab",
+   "name": "node-ab",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "ds4",
+     "name": "node",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "nodec128",
      "build": {
-      "ATTN_DSPLIT": "1",
-      "ATTN_DSPLIT_SWA": "1",
-      "ATTN_DSPLIT_HPW": "2"
+      "ATTN_DSPLIT_SWA_C": "128"
      },
      "build_args": [
       "--drafter",
@@ -38,25 +56,27 @@
     }
    ],
    "steps": [
-    "ktest:ds4",
+    "ktest:node",
+    "perf:card:1",
+    "perf:node:1",
+    "perf:node:1",
+    "perf:card:1",
     "perf:card:1:long",
-    "perf:ds4:1:long",
-    "perf:ds4:1:long",
+    "perf:node:1:long",
+    "perf:nodec128:1:long",
+    "perf:nodec128:1:long",
+    "perf:node:1:long",
     "perf:card:1:long",
     "c4:card",
-    "c4:ds4"
+    "c4:node"
    ]
   },
   {
-   "name": "ds4-gates",
+   "name": "node-gates",
    "variants": [
     {
-     "name": "ds4",
-     "build": {
-      "ATTN_DSPLIT": "1",
-      "ATTN_DSPLIT_SWA": "1",
-      "ATTN_DSPLIT_HPW": "2"
-     },
+     "name": "node",
+     "build": {},
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
@@ -76,8 +96,8 @@
     }
    ],
    "steps": [
-    "func:ds4",
-    "gates:ds4:full"
+    "func:node",
+    "gates:node:full"
    ]
   }
  ]

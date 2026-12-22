@@ -23,6 +23,19 @@
     "bench.prompts_2k": 2
    },
    "evidence": "Prompts 3-4 of prompt_set.DECODE_2K make the model copy the pasted document into its reasoning, Loom and llama.cpp alike: measurements in this node's README.md (Benchmark)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.attn.dsplit": true,
+    "decode.attn.dsplit.sliding": true,
+    "decode.attn.dsplit.heads_per_wave": 2
+   },
+   "evidence": "Strix Halo decode_32k through the MMA tile in span mode (sliding layers too): 26.0 -> 35.7 tok/s ABBA vs the live card in one job, prefill_8k-32k and 4 streams within noise, full gates PASS (16K/32K goldens included), kernel tests ds_batch/ds_exact (DevLab run 50919115596). Global layers only (decode.attn.dsplit alone): 25.8 -> 34.5 (run 50917291712)."
   }
  ]
 }
