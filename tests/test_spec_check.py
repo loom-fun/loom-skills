@@ -6,7 +6,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +52,35 @@ class Compare(unittest.TestCase):
                        (reply("text", f"a{BAD}", finish="length"), True), (reply(f"a{BAD}"), True), (reply(f"{BAD}a", finish="length"), True)):
             with self.subTest(r=r):
                 self.assertEqual(spec_check.invalid_text(r) is not None, bad)
+
+    def test_a_reference_without_log_probs_fails_and_the_check_goes_on(self):
+        """Deferred references (gates.sh, one model at a time) are placeholders without log-probs: every comparison must still ask for its own."""
+        class Package:   # bench_common.Package's calls in near_tie_divergence, on whitespace tokens
+            class tok:
+                decode = staticmethod(lambda ids: " ".join(map(str, ids)))
+
+            def __init__(self, path): pass
+            def render_messages(self, *a, **k): return "p"
+            def raw_from_chat(self, message, *a): return message
+            def ids(self, text): return [sum(map(ord, w)) for w in text.split()]
+        asked = []
+        for ref in ({}, {"error": "x"}, {"_pending": True, "content": "", "completion_probabilities": []}):
+            def llama_greedy(url, ids, n, pkg, **k):
+                asked.append(ids)
+                return ref, [], []
+            stub = types.SimpleNamespace(Package=Package, llama_greedy=llama_greedy, near_tie_at=None)
+            target = [dict(reply("a b", i=i), message=f"a b{i}") for i in range(3)]
+            draft = [dict(reply("a c", i=i), message=f"a c{i}") for i in range(3)]
+            with self.subTest(ref=ref), unittest.mock.patch.dict(sys.modules, bench_common=stub), tempfile.TemporaryDirectory() as d:
+                asked.clear()
+                paths = [os.path.join(d, n) for n in "td"]
+                for path, rows in zip(paths, (target, draft)):
+                    Path(path).write_text("".join(json.dumps(r) + "\n" for r in rows))
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    rc = spec_check.compare(*paths, pkg="p", llama="http://x")
+                self.assertEqual(rc, 1, out.getvalue())
+                self.assertEqual(len(asked), 3)   # one round asks for all of them
+                self.assertEqual(out.getvalue().count("no log-probs"), 3)
 
     def test_long_requests_fit_the_context(self):
         try:
