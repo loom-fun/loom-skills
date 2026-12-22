@@ -45,12 +45,13 @@ OCC_DEPTH = 0
 # when the gate reduced the epoch. The rounds it drops wrote only slots past the reduced span length (never verified): same output.
 RED_PROPOSE_FIRST = 1968
 # Adaptive depth (SPEC_ADAPT_LOW=L, choice draft.depth.adaptive_low, default 0 = off; L + 1 a power of two, L < draft_depth): one
-# speculative stream drafts L tokens (its own proposal stage, llm.width = L + 1, and the (L + 1 tokens, 1 span) verify shape) until an
-# epoch publishes at least SPEC_ADAPT_UP tokens (default L + 1: every draft accepted), then draft_depth tokens while epochs keep
-# publishing that many. Only the number of drafts changes, so the output does not. ADAPT_STATE holds the shape index + 1, the stage id
-# and the epoch's flag, then one word per resident row (row mod 16): 1 = deep. An epoch with more spans follows the gates above.
+# speculative stream drafts L tokens (its own proposal stage, llm.width = L + 1, and the (L + 1 tokens, 1 span) verify shape) until
+# SPEC_ADAPT_RUN epochs in a row (default 2) publish at least SPEC_ADAPT_UP tokens each (default L + 1: every draft accepted), then
+# draft_depth tokens while epochs keep publishing that many. Only the number of drafts changes, so the output does not. ADAPT_STATE holds the shape index + 1, the stage id
+# and the epoch's flag, then one word per resident row (row mod 16): its run of such epochs. An epoch with more spans follows the gates above.
 ADAPT_STATE, ADAPT_ROWS = 1972, 16
 ADAPT_LOW = ADAPT_UP = 0
+ADAPT_RUN = 2
 # DFlash proposals of a reduced epoch (SPEC_OCC_RED_DFLASH=1, choice draft.gate.occ_red_dflash): the same second set of proposal
 # stages with llm.width = OCC_DEPTH + 1, so each block is [anchor, <mask> x OCC_DEPTH] (gen_dflash reads the block length from
 # llm.width) instead of draft_depth + 1 rows of which publication keeps OCC_DEPTH: fewer drafter and proposal-head rows per epoch.
@@ -63,7 +64,7 @@ def set_gates(cfg, draft):
     written by tune.py) and defaults to occupancy 2 / no context limit. 0 turns a gate off. Occupancy: epochs with >= occ_min
     streams verify anchors only. Context: an epoch with any span at causal position >= ctx_max does too (long-context
     verification costs depth + 1 attention passes per span, which low acceptance does not repay)."""
-    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, ADAPT_LOW, ADAPT_UP
+    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, ADAPT_LOW, ADAPT_UP, ADAPT_RUN
     d = cfg.get("drafter") or {}
     OCC_MIN = int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else int(d.get("occ_min", 2) or 0)
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
@@ -72,6 +73,7 @@ def set_gates(cfg, draft):
     assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
     ADAPT_LOW = int(os.environ.get("SPEC_ADAPT_LOW", "0") or 0)
     ADAPT_UP = int(os.environ.get("SPEC_ADAPT_UP", "0") or 0) or ADAPT_LOW + 1
+    ADAPT_RUN = int(os.environ.get("SPEC_ADAPT_RUN", "0") or 0) or 2
     if ADAPT_LOW:
         assert OCC_MIN or CTX_MAX, "SPEC_ADAPT_LOW needs the gates' epoch flag (SPEC_OCC_MIN > 0)"
         assert draft["kind"] == "dflash" and ADAPT_LOW < draft["depth"] and ADAPT_LOW & (ADAPT_LOW + 1) == 0 and 1 < ADAPT_UP <= ADAPT_LOW + 1, \
@@ -579,7 +581,8 @@ def patch_control(text, cfg, draft):
   %ad_slot3 = index.add %ad_slot2, %ad_three : index
   %ad_slot = index.assume %ad_slot3 [range(%ad_slot3, 3, {2 + ADAPT_ROWS})] : index
   %ad_deep = view.load %ad_view[%ad_slot] : view<{3 + ADAPT_ROWS}xi32> -> i32
-  %ad_shallow = scalar.cmpi eq, %ad_deep, %c0_i32 : i32
+  %ad_run = scalar.constant {ADAPT_RUN} : i32
+  %ad_shallow = scalar.cmpi ult, %ad_deep, %ad_run : i32
   %ad_spec = scalar.cmpi ne, %ad_credit, %c0_i32 : i32
   %ad_single = scalar.cmpi eq, %first_count, %c1_i32 : i32
   %ad_free = scalar.cmpi eq, %flag_gate, %c0_i32 : i32
@@ -679,7 +682,7 @@ def patch_control(text, cfg, draft):
     %ad_base = scf.select %ad_on, %ad_first, %{propose_base} : i32
 """
         propose_base = "ad_base"
-    adapt_note = f"""      // adaptive depth: the row drafts deep while its epochs publish at least {ADAPT_UP} tokens
+    adapt_note = f"""      // adaptive depth: the row drafts deep after {ADAPT_RUN} epochs in a row that publish at least {ADAPT_UP} tokens
       %ad_row = view.load %requests[%ir, 3] : view<[%plan_extent]x9xi32> -> i32
       %ad_mask = scalar.constant {ADAPT_ROWS - 1} : i32
       %ad_slot0 = scalar.andi %ad_row, %ad_mask : i32
@@ -689,7 +692,11 @@ def patch_control(text, cfg, draft):
       %ad_view = buffer.view %control_state[%ad_at] : buffer -> view<{ADAPT_ROWS}xi32>
       %ad_up = scalar.constant {ADAPT_UP} : i32
       %ad_full = scalar.cmpi uge, %outputs, %ad_up : i32
-      %ad_word = scalar.extui %ad_full : i1 to i32
+      %ad_old = view.load %ad_view[%ad_slot] : view<{ADAPT_ROWS}xi32> -> i32
+      %ad_more = scalar.addi %ad_old, %c1_i32 : i32
+      %ad_run = scalar.constant {ADAPT_RUN} : i32
+      %ad_capped = scalar.minui %ad_more, %ad_run : i32
+      %ad_word = scf.select %ad_full, %ad_capped, %c0_i32 : i32
       view.store %ad_word, %ad_view[%ad_slot] : i32, view<{ADAPT_ROWS}xi32>
 """ if ADAPT_LOW else ""
     mrope = bool((cfg.get("vision") or {}).get("mrope"))
