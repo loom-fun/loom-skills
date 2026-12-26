@@ -46,6 +46,7 @@ session rather than treating your current session as independent evidence.
 | Make a diffusers text-to-image model (DiT, text encoder, VAE) servable on `/v1/images/generations`; benchmark it against stable-diffusion.cpp, thenoise and diffusers | `loom-port-image` (`"${LOOM_SKILL_DIR}/../loom-port-image/SKILL.md"`) |
 | What is possible for this model? Pick optimization targets (roofline vs llama.cpp) | `loom-roofline` (`"${LOOM_SKILL_DIR}/../loom-roofline/SKILL.md"`) |
 | Make a ported model faster without breaking correctness | `loom-optimize` |
+| Use the NPU beside the GPU of an APU for one model: divide the matrix work, overlap both engines, keep the values (measured on gfx1170) | `loom-gpu-npu-overlap` (`"${LOOM_SKILL_DIR}/../loom-gpu-npu-overlap/SKILL.md"`) |
 | Correctness gate vs llama.cpp, throughput methodology, reporting | `loom-benchmark` |
 | A targeted fix to one model, family, GPU or quant (scoped change, sampled DevLab A/B, promotion) | `loom-fleet` (`"${LOOM_SKILL_DIR}/../loom-fleet/reference/targeted-fix.md"`) |
 | A campaign: new GPU, many models, a refactor (team roles, mailboxes, state files, DevLab rules, velocity) | `loom-fleet` (`"${LOOM_SKILL_DIR}/../loom-fleet/reference/campaign.md"`) |
