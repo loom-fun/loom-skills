@@ -40,6 +40,7 @@ skill directly.
 | `loom-port-image` | Port a diffusers text-to-image model to Loom, check it against diffusers on the same noise, and benchmark it against stable-diffusion.cpp |
 | `loom-roofline` | Estimate performance limits and choose targets and a budget |
 | `loom-optimize` | Improve a port's speed while checking correctness |
+| `loom-gpu-npu-overlap` | Run one model on the GPU and the NPU of an APU at the same time: divide the matrix work, overlap both engines, keep the values (measured on gfx1170) |
 | `loom-benchmark` | Validate a port, measure it against llama.cpp, and generate reports |
 | `loom-fleet` | Targeted fixes, campaigns, populating a Hugging Face org, publishing, and evaluating the skills themselves (merges the former `loom-org` and `loom-improve`) |
 | `loom-migrate` | Move packages, cards and the skills to a new hrx-loom SDK: a version entry per release pair (breaking changes, rewrite and sweep scripts, gotchas) and the fleet procedure |
