@@ -72,7 +72,7 @@ cfg = {
     "rope_theta": A("rope.freq_base", 10000.0),
     # neox: rotary pairs (d, d + head_dim/2) -- qwen2/qwen3/gemma/...; norm: (2d, 2d+1) -- llama
     # muse-glimmer: llama4-style interleaved rope
-    "rope_type": "norm" if arch in ("llama", "mistral", "granite", "muse-glimmer") else "neox",
+    "rope_type": "norm" if arch in ("llama", "mistral", "granite", "granitehybrid", "muse-glimmer") else "neox",
     "qk_norm": any(k.endswith(".attn_q_norm.weight") for k in tensors),
     "attn_gate": "blk.0.attn_gate.weight" in tensors,
     "post_norms": "blk.0.post_attention_norm.weight" in tensors,
@@ -93,7 +93,7 @@ cfg = {
 if layer_heads:
     cfg["layer_heads"] = layer_heads[:L]
     print(f"query heads per layer: {sorted(set(layer_heads))}")
-if arch not in ("llama", "mistral", "granite", "qwen2", "qwen3", "qwen35", "qwen3next", "gemma3", "gemma4", "phi3",
+if arch not in ("llama", "mistral", "granite", "granitehybrid", "qwen2", "qwen3", "qwen35", "qwen3next", "gemma3", "gemma4", "phi3",
                 "qwen3moe", "qwen35moe", "gpt-oss", "spark2_5", "mellum", "laguna"):
     print(f"WARNING: arch {arch!r} is unknown to the starter: rope_type '{cfg['rope_type']}' is a guess (neox pairs d/d+D/2, "
           "norm pairs 2d/2d+1; llama4-style models are norm). Check llama.cpp's src/models/<arch>.cpp (LLAMA_ROPE_TYPE_*) "
@@ -107,10 +107,10 @@ for _g in sorted(g for g in {h // max(cfg["kv_heads"], 1) for h in (layer_heads 
 # (cfg logit_divisor). granite.deepstack_mapping (Granite Vision): layer il > 0 adds feature slice mapping[il] (slice 0 is the
 # input row) to the residual; cfg deepstack_mapping keeps it for the image encoder plan (the trunk does not inject it yet). With
 # a mapping llama.cpp scales token rows only (llama-graph.cpp scale_tok_only): feature rows keep their scale 1 (gen_llm: VISION).
-if arch == "granite":
+if arch in ("granite", "granitehybrid"):
     import math
-    if A("rope.scaling.finetuned") is False:   # llama.cpp granite.cpp: finetuned false means no RoPE at all (NoPE)
-        raise SystemExit("STOP: granite.rope.scaling.finetuned is false (NoPE): the starter always applies RoPE")
+    if A("rope.scaling.finetuned") is False:   # llama.cpp granite.cpp / granite-hybrid.cpp: finetuned false means NoPE
+        cfg["nope_layers"] = list(range(L))
     if A("embedding_scale"):
         cfg["embed_scale"] = float(A("embedding_scale"))
     if A("residual_scale"):
@@ -123,7 +123,8 @@ if arch == "granite":
     if _dsm is not None and any(int(i) >= 0 for i in _dsm):
         cfg["deepstack_mapping"] = [int(i) for i in _dsm][:L]
     print(f"granite scales: embedding {cfg.get('embed_scale')}, residual {cfg.get('residual_scale')}, query factor {cfg.get('q_scale')}, "
-          f"logits / {cfg.get('logit_divisor')}" + (f", deepstack {cfg['deepstack_mapping']}" if "deepstack_mapping" in cfg else ""))
+          f"logits / {cfg.get('logit_divisor')}" + (", NoPE" if cfg.get("nope_layers") else "")
+          + (f", deepstack {cfg['deepstack_mapping']}" if "deepstack_mapping" in cfg else ""))
 # Sliding-window layers from the GGUF's per-layer pattern (gemma/flint/muse-glimmer style).
 # {arch: (n, dense_first)}: the period llama.cpp's llama_hparams::set_swa_pattern(n, dense_first) hard-codes for the
 # architecture when the GGUF has none; full attention on layers i % n == n - 1 (dense_first: i % n == 0).
@@ -253,7 +254,23 @@ if arch in GATE_ACT and cfg["attn_gate"]:
     cfg["attn_gate_act"] = GATE_ACT[arch]
 # Hybrid models: gated delta-net (linear attention) layers carry recurrent state
 # instead of KV (llama.cpp qwen35/qwen3next: layer i is recurrent unless (i+1) % interval == 0).
-if A("ssm.inner_size"):
+if arch == "granitehybrid" and A("ssm.inner_size"):
+    # Granite 4.0 Hybrid (llama.cpp src/models/granite-hybrid.cpp + mamba-base.cpp): Mamba2 layers where head_count_kv == 0.
+    cfg["mamba2_layers"] = [i for i in range(L) if isinstance(kv, list) and kv[i] == 0]
+    cfg["mamba2"] = {
+        "d_inner": A("ssm.inner_size"),
+        "n_heads": A("ssm.time_step_rank"),
+        "head_dim": A("ssm.inner_size") // A("ssm.time_step_rank"),
+        "d_state": A("ssm.state_size"),
+        "n_groups": A("ssm.group_count"),
+        "conv_kernel": A("ssm.conv_kernel"),
+        "conv_bias": any(k.endswith(".ssm_conv1d.bias") for k in tensors),
+    }
+    cfg["kv_layers"] = L - len(cfg["mamba2_layers"])
+    if cfg.get("nope_layers"):
+        cfg["nope_layers"] = [i for i in range(L) if i not in cfg["mamba2_layers"]]
+    print(f"hybrid: {len(cfg['mamba2_layers'])} Mamba2 layers + {cfg['kv_layers']} attention layers;", cfg["mamba2"])
+elif A("ssm.inner_size"):
     interval = A("full_attention_interval", 4)
     cfg["recurrent_layers"] = [i for i in range(L) if (i + 1) % interval != 0]
     cfg["gdn"] = {"conv_kernel": A("ssm.conv_kernel"), "k_heads": A("ssm.group_count"), "v_heads": A("ssm.time_step_rank"),
@@ -274,7 +291,7 @@ if _nextn and L != BLOCKS:
 # Attention layers with one fused q | k | v projection (spark2_5: attn_qkv; hybrids' gated delta-net layers have their own
 # attn_qkv, which this does not look at), and an attn_gate with one row per query head (sigmoid per head, spark2_5;
 # LFM3, whose first attention layer comes after short-conv layers).
-_attn0 = next((i for i in range(L) if i not in cfg.get("recurrent_layers", [])
+_attn0 = next((i for i in range(L) if i not in cfg.get("recurrent_layers", []) and i not in cfg.get("mamba2_layers", [])
                and any(f"blk.{i}.attn_{p}.weight" in tensors for p in ("q", "qkv"))), None)
 if _attn0 is not None and f"blk.{_attn0}.attn_qkv.weight" in tensors and f"blk.{_attn0}.attn_q.weight" not in tensors:
     if tensors[f"blk.{_attn0}.attn_qkv.weight"]["shape"][1] != (heads + 2 * cfg["kv_heads"]) * head_dim:
@@ -286,10 +303,10 @@ if _gate0 and cfg["attn_gate"] in (True, False) and _gate0["shape"][1] == (layer
 # Attention projection biases (qwen2: q/k/v, added right after the projection, llama.cpp build_qkv): g_qk_rope_store
 # adds those in cfg["attn_bias"] (gen_llm.py QKV_BIAS), with the same set on every attention layer. A fused-qkv or
 # output bias, or a mixed set, has no kernel: a port would serve garbage while its kernel tests pass, so stop.
-_attn = [i for i in range(L) if i not in cfg.get("recurrent_layers", [])] + (cfg.get("mtp") or {}).get("layers", [])
+_attn = [i for i in range(L) if i not in cfg.get("recurrent_layers", []) and i not in cfg.get("mamba2_layers", [])] + (cfg.get("mtp") or {}).get("layers", [])
 _qkv = {i: tuple(p for p in "qkv" if f"blk.{i}.attn_{p}.bias" in tensors) for i in _attn}
 # An output-projection bias on every attention layer (gpt-oss) is added by g_bias_add (gen_llm.py OUT_BIAS).
-_trunk_attn = [i for i in range(L) if i not in cfg.get("recurrent_layers", [])]
+_trunk_attn = [i for i in range(L) if i not in cfg.get("recurrent_layers", []) and i not in cfg.get("mamba2_layers", [])]
 if _trunk_attn and all(f"blk.{i}.attn_output.bias" in tensors for i in _trunk_attn):
     cfg["attn_out_bias"] = True
     print("attention output bias: added by g_bias_add")
@@ -311,11 +328,13 @@ MOE_DEFAULTS = {"qwen3moe": {"gating": 1, "norm_weights": True}, "qwen35moe": {"
                 "qwen4exp": {"gating": 1, "norm_weights": True},
                 "qwen3next": {"gating": 1, "norm_weights": True}, "qwen2moe": {"gating": 1, "norm_weights": False},
                 "gemma4": {"gating": 1, "norm_weights": True}, "mellum": {"gating": 1, "norm_weights": True},
+                "granitehybrid": {"gating": 1, "norm_weights": True},
                 # gpt-oss: SOFTMAX_WEIGHT (top-k of the biased logits, softmax over the k), LLM_FFN_SWIGLU_OAI_MOE
                 "gpt-oss": {"gating": 3, "norm_weights": False, "act": "swiglu_oai", "swiglu_alpha": 1.702, "swiglu_limit": 7.0}}
 if A("expert_count"):
     d = MOE_DEFAULTS.get(arch, {})
-    cfg["moe"] = {"experts": A("expert_count"), "used": A("expert_used_count"), "ffn": A("expert_feed_forward_length"),
+    cfg["moe"] = {"experts": A("expert_count"), "used": A("expert_used_count"),
+                  "ffn": A("expert_feed_forward_length") or A("feed_forward_length"),
                   "leading_dense": A("leading_dense_block_count", 0), "gating": A("expert_gating_func", d.get("gating", 1)),
                   "norm_weights": bool(A("expert_weights_norm", d.get("norm_weights", False))),
                   "scale": A("expert_weights_scale", 1.0) or 1.0,
@@ -339,8 +358,9 @@ if A("expert_count"):
         cfg["moe"]["gate_up_fused"] = True
     if any(k.endswith("ffn_down_exps.scale") for k in tensors):   # per-expert output scale (build_moe_ffn down_exps_s)
         cfg["moe"]["down_scale"] = True
-    if cfg["ffn"] is None:   # no dense FFN layer: the FFN buffers hold the shared experts (or one expert row)
-        cfg["ffn"] = cfg["moe"].get("shared_ffn") or cfg["moe"]["ffn"]
+    if cfg["ffn"] is None or (cfg["moe"].get("shared_ffn") and cfg["moe"]["shared_ffn"] > cfg["ffn"]):
+        # FFN buffers (%f, %f16) hold the shared expert width when larger than per-expert ffn
+        cfg["ffn"] = max(cfg["ffn"] or 0, cfg["moe"].get("shared_ffn") or 0, cfg["moe"]["ffn"] or 0)
     print("moe:", cfg["moe"])
     import gen_moe   # the expert kernels' formats (gen_moe.FMT)
     exps = lambda layers: {tensors[f"blk.{i}.ffn_{p}_exps.weight"]["type"] for i in layers for p in ("gate", "up", "gate_up", "down")

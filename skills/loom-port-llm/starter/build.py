@@ -227,6 +227,9 @@ recurrent_bytes = gdn_geometry(cfg)["slot_bytes"] if cfg.get("recurrent_layers")
 if cfg.get("shortconv_layers"):  # LFM2 short-conv history lives in the recurrent slots too (reference/lfm2moe-example)
     from gen_sconv import sconv_geometry  # noqa: E402
     recurrent_bytes += sconv_geometry(cfg)["slot_bytes"]
+if cfg.get("mamba2_layers"):  # Granite 4.0 Hybrid Mamba2 SSM state + conv history live in the recurrent slots
+    from gen_mamba2 import mamba2_geometry  # noqa: E402
+    recurrent_bytes += mamba2_geometry(cfg)["slot_bytes"]
 # The penalty window's token ring (loom-skills#1797) follows the recurrent state in every slot (gen_llm.py RING_OFFSET; the
 # memory budget below leaves its 512 bytes per slot out, so pool sizes are unchanged).
 RING_BYTES = 512

@@ -104,6 +104,11 @@ QKV_FUSED = bool(CFG.get("attn_qkv", False))
 GELU = CFG.get("ffn_act") == "gelu"      # GEGLU FFN (gelu-tanh, llama.cpp LLM_FFN_GELU) instead of SwiGLU
 RECUR = set(CFG.get("recurrent_layers", []))  # gated delta-net layers (hybrid models)
 GDN = gdn_geometry(CFG) if RECUR else None
+MAMBA2_LAYERS = set(CFG.get("mamba2_layers", []))  # Granite 4.0 Hybrid Mamba2 layers
+if MAMBA2_LAYERS:
+    from gen_mamba2 import mamba2_geometry, mamba2_kernels  # noqa: E402
+MAMBA2 = mamba2_geometry(CFG) if MAMBA2_LAYERS else None
+NONATT = RECUR | MAMBA2_LAYERS
 FFN_NORM = CFG.get("ffn_norm_tensor", "ffn_norm")
 # The R9700 (gfx12) prefill stack of #656 is opt-in per model (llm_config rdna4_f16_ffn, or GEMM_F16O=swiglu): the f16-output
 # swiglu group, the gen_flash2s.py flash-twin trims and the split-dims sliding twin; other packages keep the default twins.
@@ -5252,6 +5257,8 @@ def ring_offset():
         except ImportError:
             raise SystemExit("gen_llm.py: a short-conv model needs LLM_RING_OFFSET (build.py sets it) or gen_sconv.py on the path")
         b += sconv_geometry(CFG)["slot_bytes"]
+    if MAMBA2:
+        b += MAMBA2["slot_bytes"]
     return (b + 255) // 256 * 256
 
 
@@ -7047,12 +7054,15 @@ def head_iq_body(TG, fmt, R, waves, rb, perm=False):
 USED_MVB = set()     # (K, TG) of the hyper-connection mixers' BF16 decode matvecs (decode.hc.bf16_mv, gen_hc_mvb.py)
 USED_MV = set()      # (fmt, K, swiglu, TG) default-row (R=16) decode matrix-vector kernels the model launches
 USED_MV_R = set()    # (fmt, K, swiglu, R, TG) adaptive-row variants
+USED_MV_OFF = set()  # (fmt, K, row_offset, R, TG) row-offset f32 matvecs (e.g. Mamba2 dt tail of ssm_in)
 NVAL = {"%nQH": QH, "%nQKV": (QH + 2 * KVH) * D, "%nH": H, "%nFF": FF, **({} if FF_UNIFORM else {f"%nFF{w}": w for w in set(FFL)}), "%nKV": KVH * D, "%nQ": QH * D, "%nQ2": 2 * QH * D, "%nFS": FS}
 NVAL.update({f"%nQ{h}": h * D for h in NARROW} | {f"%nQH{h}": h for h in NARROW})   # narrower layer_heads layers
 if GDN:
     NVAL.update({"%nC": GDN["C"], "%nVD": GDN["VD"], "%nHV": GDN["HV"]})
     if CFG["gdn"].get("qkv_gate"):
         NVAL["%nCZ"] = GDN["C"] + GDN["VD"]
+if MAMBA2:
+    NVAL.update({"%nMZXBC": MAMBA2["ZXBC"], "%nMDINNER": MAMBA2["D_INNER"], "%nMNH": MAMBA2["NH"]})
 if HCW:
     NVAL.update({"%nW": HCW.W, "%nRP": HCW.R, "%nRD": HCW.R})
 from mv_rows import pick_r, iq_r  # noqa: E402  (shared with make_kernel_tests.py)
@@ -7566,6 +7576,55 @@ def moe_kernels(row_scale, gemm_fn):
                              fused=bool(MOE.get("gate_up_fused")) and mode == "gu", **xb)
         parts.append(gelu_vectors(gg) if GELU else gg)
     return "".join(parts)
+
+
+def lin_mv_off(fmt, x, w, wsize, y, n, kval, row_offset, nval):
+    """Row-offset f32 matrix-vector projection (any token count): reads rows [row_offset, row_offset + n) of w."""
+    R = 16 if nval % 16 == 0 else (8 if nval % 8 == 0 else (4 if nval % 4 == 0 else 1))
+    USED_MV_OFF.add((fmt, kval, row_offset, R, 1))
+    USED_MV_OFF.add((fmt, kval, row_offset, R, 4))
+    sfx = f"_off{row_offset}" + (f"_r{R}" if R != 16 else "")
+    a = f"({n}, %t, %zero_i32, {x}, {w}, {y}) : [index, index](index, index, i32, buffer, view<{wsize}xi8>, buffer)"
+    return f"""scf.if %single {{
+    kernel.launch @g_mv_{fmt}_k{kval}{sfx}[{n}, %t]{a}
+  }} else {{
+    kernel.launch @g_mv_{fmt}_k{kval}_t4{sfx}[{n}, %t]{a}
+  }}"""
+
+
+def mamba2_layer(i, b, nm, sz, par):
+    """Mamba2 (SSD) token mixer of layer i: h -> ssm_in (zxBC + dt) -> conv1d+silu -> scan+D+gate -> grouped RMSNorm -> ssm_out."""
+    m = MAMBA2
+    D_INNER, NH, C, ZXBC, K, CONV_BIAS = m["D_INNER"], m["NH"], m["C"], m["ZXBC"], m["K"], m["CONV_BIAS"]
+    P = [
+        par("wmin", "ssm_in"),
+        par("wmout", "ssm_out"),
+        f'    %mconv_{i} = command.parameter %weights, "{b}ssm_conv1d.weight" : view<{C * K}xf32>\n',
+    ]
+    if CONV_BIAS:
+        P.append(f'    %mconvb_{i} = command.parameter %weights, "{b}ssm_conv1d.bias" : view<{C}xf32>\n')
+    P += [
+        f'    %ma_{i} = command.parameter %weights, "{b}ssm_a" : view<{NH}xf32>\n',
+        f'    %md_{i} = command.parameter %weights, "{b}ssm_d" : view<{NH}xf32>\n',
+        f'    %mdtb_{i} = command.parameter %weights, "{b}ssm_dt.bias" : view<{NH}xf32>\n',
+        f'    %mnorm_{i} = command.parameter %weights, "{b}ssm_norm.weight" : view<{D_INNER}xf32>\n',
+    ]
+    cb_arg = f", %mconvb_{i}" if CONV_BIAS else ""
+    cb_ty = f", view<{C}xf32>" if CONV_BIAS else ""
+    T = P + [
+        "  " + lin(fmt_of(nm("ssm_in")), "%h", "%s_h", f"%wmin_{i}", sz("ssm_in"), "%m_zxbc", "%nH", "%nMZXBC", H) + "\n",
+        "  " + lin_mv_off(fmt_of(nm("ssm_in")), "%h", f"%wmin_{i}", sz("ssm_in"), "%m_dt", "%nMNH", H, ZXBC, NH) + "\n",
+        f"""  kernel.launch @g_mamba2_conv[%t](%t, %spans, %layer_{i}, %metadata, %info, %origins, %arena, %m_zxbc, %mconv_{i}{cb_arg}, %m_xbc) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<{C * K}xf32>{cb_ty}, buffer)
+  kernel.launch @g_mamba2_conv_commit[%spans](%t, %spans, %layer_{i}, %metadata, %origins, %arena, %m_zxbc) : [index](index, index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_mamba2_scan[%spans](%t, %spans, %layer_{i}, %metadata, %origins, %arena, %m_zxbc, %m_xbc, %m_dt, %ma_{i}, %md_{i}, %mdtb_{i}, %m_y) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, view<{NH}xf32>, view<{NH}xf32>, view<{NH}xf32>, buffer)
+  kernel.launch @g_mamba2_norm[%t](%t, %info, %m_y, %mnorm_{i}, %o) : [index](index, buffer, buffer, view<{D_INNER}xf32>, buffer)
+  scf.if %gemm {{
+    kernel.launch @g_row_scale_f16[%t](%t, %nMDINNER, %o, %s_o, %o16) : [index](index, index, buffer, buffer, buffer)
+  }}
+""",
+        "  " + lin(fmt_of(nm("ssm_out")), "%o", "%s_o", f"%wmout_{i}", sz("ssm_out"), "%y", "%nMDINNER", "%nH", D_INNER) + "\n",
+    ]
+    return "".join(T)
 
 
 def gdn_layer(i, b, nm, sz, par):
@@ -8265,7 +8324,7 @@ def model():
     QD, KD = QH * D, KVH * D
     sliding = set(CFG.get("sliding_layers", []))
     global NARROW_ROPE
-    NARROW_ROPE = {(LH[i], i in sliding) for i in range(L) if LH[i] != QH and i not in RECUR}
+    NARROW_ROPE = {(LH[i], i in sliding) for i in range(L) if LH[i] != QH and i not in NONATT}
     nope = set(CFG.get("nope_layers", []))
     head_name = "output.weight" if "output.weight" in TENS else "token_embd.weight"
     head_fmt = fmt_of(head_name)
@@ -8296,7 +8355,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %zero_i32 = scalar.constant 0 : i32
   %one_i32 = scalar.constant 1 : i32
   %row_bytes = index.constant {H * 4} : offset
-  %wide_bytes = index.constant {max(QD, GDN["VD"] if GDN else 0) * 4} : offset
+  %wide_bytes = index.constant {max(QD, GDN["VD"] if GDN else 0, MAMBA2["D_INNER"] if MAMBA2 else 0) * 4} : offset
   %kv_bytes = index.constant {KD * 4} : offset
   %info_bytes = index.constant 16 : offset
   %ffn_bytes = index.constant {FF * 4} : offset
@@ -8345,7 +8404,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %s_o = buffer.alloca<global> align(256) %scale_size : buffer
   %s_f = buffer.alloca<global> align(256) %scale_size : buffer
   %half_row = index.constant {H * 2} : offset
-  %half_wide = index.constant {max(QD, GDN["VD"] if GDN else 0) * 2} : offset
+  %half_wide = index.constant {max(QD, GDN["VD"] if GDN else 0, MAMBA2["D_INNER"] if MAMBA2 else 0) * 2} : offset
   %half_ffn = index.constant {FF * 2} : offset
   %h16_size = index.scale %t, %half_row : index, offset -> offset
   %o16_size = index.scale %t, %half_wide : index, offset -> offset
@@ -8390,6 +8449,12 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
         if CFG["gdn"].get("qkv_gate"):   # one fused qkv + gate projection (qwen4exp attn_qkv_gate), split into %gq / %gz
             L_.append(f"  %nCZ = index.constant {g['C'] + g['VD']} : index\n  %gqz_bytes = index.constant {(g['C'] + g['VD']) * 4} : offset\n"
                       "  %gqz_size = index.scale %t, %gqz_bytes : index, offset -> offset\n  %gqz = buffer.alloca<global> align(256) %gqz_size : buffer\n")
+    if MAMBA2:
+        m = MAMBA2
+        for name, width in (("m_zxbc", m["ZXBC"]), ("m_xbc", m["C"]), ("m_dt", m["NH"]), ("m_y", m["D_INNER"])):
+            L_.append(f"  %{name}_bytes = index.constant {width * 4} : offset\n  %{name}_size = index.scale %t, %{name}_bytes : index, offset -> offset\n"
+                      f"  %{name} = buffer.alloca<global> align(256) %{name}_size : buffer\n")
+        L_.append(f"  %nMZXBC = index.constant {m['ZXBC']} : index\n  %nMDINNER = index.constant {m['D_INNER']} : index\n  %nMNH = index.constant {m['NH']} : index\n")
     if not QK_NORM:
         L_.append("  %no_norm = buffer.alloca<global> align(256) %row_bytes : buffer\n")
     if HCW:   # the residual streams: %x holds HC rows of H f32 per token (the head mixer's output, the MTP drafter's carried hidden)
@@ -8415,8 +8480,9 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %output_norm = command.parameter %weights, "output_norm.weight" : view<{H}xf32>
 """))
     gate0 = "%gate" if GATE else "%q"
-    attn_ordinal = {i: n for n, i in enumerate(j for j in range(L) if j not in RECUR)}
+    attn_ordinal = {i: n for n, i in enumerate(j for j in range(L) if j not in NONATT)}
     gdn_ordinal = {i: n for n, i in enumerate(sorted(RECUR))}
+    mamba2_ordinal = {i: n for n, i in enumerate(sorted(MAMBA2_LAYERS))}
     def hc_pre(i):
         """Layer i's attention mixer: layer 0 reads the embedded streams; a PLE layer first joins the previous FFN output
         (g_hc_post_pin_x16) and adds its n-gram embedding; others join the previous FFN output in the pre kernel."""
@@ -8459,9 +8525,9 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
         sz = lambda n: tensor_bytes(nm(n))
         par = lambda var, n, ty=None: f'    %{var}_{i} = command.parameter %weights, "{nm(n)}" : {ty or f"view<{sz(n)}xi8>"}\n'
         nq, nqh, qd = ("%nQ", "%nQH", QD) if LH[i] == QH else (f"%nQ{LH[i]}", f"%nQH{LH[i]}", LH[i] * D)
-        kind = kind_note or (" (gated delta-net)" if i in RECUR else (" (sliding)" if i in sliding else "") + (" (no RoPE)" if i in nope else ""))
+        kind = kind_note or (" (gated delta-net)" if i in RECUR else " (mamba2)" if i in MAMBA2_LAYERS else (" (sliding)" if i in sliding else "") + (" (no RoPE)" if i in nope else ""))
         T = [f"  // ---- layer {i}{kind}\n  scf.if %gemm {{\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n  }}\n",
-             f"  %layer_{i} = index.constant {attn_ordinal.get(i, gdn_ordinal.get(i)) if ordinal is None else ordinal} : index\n  %sliding_{i} = scalar.constant {1 if i in sliding else 0} : i32\n  %rope_{i} = scalar.constant {0 if i in nope else 1} : i32\n"]
+             f"  %layer_{i} = index.constant {attn_ordinal.get(i, gdn_ordinal.get(i, mamba2_ordinal.get(i))) if ordinal is None else ordinal} : index\n  %sliding_{i} = scalar.constant {1 if i in sliding else 0} : i32\n  %rope_{i} = scalar.constant {0 if i in nope else 1} : i32\n"]
         if HCW:   # hyper-connections: the attention mixer makes %h (and %h16) from the residual streams
             T[0] = hc_pre(i) + f"  // ---- layer {i}{kind}\n"
         if i not in MOE_LAYERS:
@@ -8472,27 +8538,29 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
             T.append(par("sinks", "attn_sinks", f"view<{QH}xf32>"))
         if i in RECUR:
             T.append(gdn_layer(i, b, nm, sz, par))
+        elif i in MAMBA2_LAYERS:
+            T.append(mamba2_layer(i, b, nm, sz, par))
         elif QKV_FUSED:
             T += [par("wqkv", "attn_qkv"), par("wo", "attn_output")]
         else:
             T += [par("wq", "attn_q"), par("wk", "attn_k"), par("wv", "attn_v"), par("wo", "attn_output")]
-        if i in RECUR:
+        if i in NONATT:
             pass
         elif GATE and not FUSED_Q:
             T.append(par("wg", "attn_gate"))
-        if QK_NORM and i not in RECUR:
+        if QK_NORM and i not in NONATT:
             T += [par("q_norm", "attn_q_norm", f"view<{D}xf32>"), par("k_norm", "attn_k_norm", f"view<{D}xf32>")]
-        bias_par, bias_args, bias_types = rope_bias(b, i, "    ") if i not in RECUR else ("", "", "")
+        bias_par, bias_args, bias_types = rope_bias(b, i, "    ") if i not in NONATT else ("", "", "")
         T.append(bias_par)
         if POST_NORM:
             T += [par("post_attn", "post_attention_norm", f"view<{H}xf32>"), par("post_ffn", "post_ffw_norm", f"view<{H}xf32>")]
-        if FUSED_Q and i not in RECUR:
+        if FUSED_Q and i not in NONATT:
             T.append("  " + lin(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", sz("attn_q"), "%qg", "%nH", "%nQ2", H) + "\n")
             T.append("  kernel.launch @g_split_qgate[%t](%t, %qg, %q, %gate) : [index](index, buffer, buffer, buffer)\n")
         # same format and size: one dual-weight launch at 8/16 tokens (PAIR_PROJ)
         same = lambda a, b: fmt_of(nm(a)) == fmt_of(nm(b)) and sz(a) == sz(b)
-        qg = GATE and not FUSED_Q and not HEAD_GATE and not QKV_FUSED and i not in RECUR and same("attn_q", "attn_gate") and PAIR_PROJ in ("1", "qg")
-        if i in RECUR or FUSED_Q:
+        qg = GATE and not FUSED_Q and not HEAD_GATE and not QKV_FUSED and i not in NONATT and same("attn_q", "attn_gate") and PAIR_PROJ in ("1", "qg")
+        if i in NONATT or FUSED_Q:
             pass
         elif QKV_FUSED:
             T.append("  " + lin(fmt_of(nm("attn_qkv")), "%h", "%s_h", f"%wqkv_{i}", sz("attn_qkv"), "%qkv", "%nH", "%nQKV", H) + "\n")
@@ -8501,22 +8569,22 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
             T.append("  " + lin2(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", f"%wg_{i}", sz("attn_q"), "%q", "%gate", "%nH", "%nQ", H) + "\n")
         else:
             T.append("  " + lin(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", sz("attn_q"), "%q", "%nH", nq, H) + "\n")
-        if i in RECUR or QKV_FUSED:
+        if i in NONATT or QKV_FUSED:
           pass
         elif same("attn_k", "attn_v") and PAIR_PROJ in ("1", "kv"):
           T.append("  " + lin2(fmt_of(nm("attn_k")), "%h", "%s_h", f"%wk_{i}", f"%wv_{i}", sz("attn_k"), "%k", "%v", "%nH", "%nKV", H) + "\n")
         else:
           T.append("  " + lin(fmt_of(nm("attn_k")), "%h", "%s_h", f"%wk_{i}", sz("attn_k"), "%k", "%nH", "%nKV", H) + "\n")
           T.append("  " + lin(fmt_of(nm("attn_v")), "%h", "%s_h", f"%wv_{i}", sz("attn_v"), "%v", "%nH", "%nKV", H) + "\n")
-        if HEAD_GATE and i not in RECUR:   # one logit per query head (n = QH: always the matvec kernels)
+        if HEAD_GATE and i not in NONATT:   # one logit per query head (n = QH: always the matvec kernels)
             T.append("  " + lin_mv(fmt_of(nm("attn_gate")), "%h", f"%wg_{i}", sz("attn_gate"), "%gh", nqh, H) + "\n")
             T.append("  kernel.launch @g_gate_heads[%t](%t, %gh, %gate) : [index](index, buffer, buffer)\n")
-        elif GATE and not FUSED_Q and i not in RECUR and not qg:
+        elif GATE and not FUSED_Q and i not in NONATT and not qg:
             T.append("  " + lin(fmt_of(nm("attn_gate")), "%h", "%s_h", f"%wg_{i}", sz("attn_gate"), "%gate", "%nH", "%nQ", H) + "\n")
         qn, kn = (f"%q_norm_{i}", f"%k_norm_{i}") if QK_NORM else ("%no_norm", "%no_norm")
         gate, gty = (f"%sinks_{i}", f"view<{QH}xf32>") if SINKS else (gate0, "buffer")
         nty = f"view<{D}xf32>" if QK_NORM else "buffer"
-        if i not in RECUR:
+        if i not in NONATT:
           rope_k = "g_qk_rope_store_swa" if SWA_ROPE and i in sliding else "g_qk_rope_store"
           T.append(f"""  kernel.launch @{rope_k}[%t](%t, %layer_{i}, %rope_{i}, %context, %pool, %q, %k, %v, {qn}, {kn}, %info, %origins, %arena{", %metadata, %tokens" if MROPE else ""}{bias_args}) : [index](index, index, i32, index, index, buffer, buffer, buffer, {nty}, {nty}, buffer, buffer, buffer{", buffer, buffer" if MROPE else ""}{bias_types})
   scf.if %gemm {{
@@ -8534,7 +8602,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
 
         if i in QSA_SLOT or (i >= L and QSA_MTP):
             T[-1] = qsa_layer(i, T[-1], gate)
-        if i not in RECUR:
+        if i not in NONATT:
           T.append("  " + lin(fmt_of(nm("attn_output")), "%o", "%s_o", f"%wo_{i}", sz("attn_output"), "%y", nq, "%nH", qd) + "\n")
           if OUT_BIAS:   # attention output projection bias (gpt-oss attn_output.bias)
             T.append(f'  %bo_{i} = command.parameter %weights, "{b}attn_output.bias" : view<{H}xf32>\n'
@@ -8861,6 +8929,20 @@ if __name__ == "__main__":
             parts.append(mv(fmt, K, TG=TG, swiglu=sw))
     for fmt, K, sw, R, TG in sorted(USED_MV_R):
         parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
+    for fmt, K, row_offset, R, TG in sorted(USED_MV_OFF):
+        sfx = f"_off{row_offset}" + (f"_r{R}" if R != 16 else "")
+        src = mv(fmt, K, R=R, TG=TG, swiglu=False, suffix=sfx)
+        old_ro = "    %ro = index.scale %row, %row_bytes : index, offset -> offset"
+        assert src.count(old_ro) == 1, f"mv_off: expected 1 row scale in {fmt} k{K}"
+        src = src.replace(
+            old_ro,
+            f"    %c_roff = index.constant {row_offset} : index\n"
+            f"    %wrow_raw = index.add %row, %c_roff : index\n"
+            f"    %wrow = index.assume %wrow_raw [range(%wrow_raw, {row_offset}, {row_offset + 65535})] : index\n"
+            f"    %ro = index.scale %wrow, %row_bytes : index, offset -> offset",
+            1,
+        )
+        parts.append(src)
     parts += [NORMS, ROW_SCALE, qk_rope(), attention().replace("%not_uniform = scalar.xori %uniform, %true : i1", "%not_uniform = scalar.ori %uniform, %true : i1") if NO_FLASH else attention(),
               head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
     if FUSED_Q:
@@ -8876,6 +8958,8 @@ if __name__ == "__main__":
                                 + attention()[:-len(FALLBACK)] + (gate_heads() if HEAD_GATE else "")))
     if RECUR:
         parts.append(gdn_kernels(CFG, EPS))
+    if MAMBA2:
+        parts.append(mamba2_kernels(CFG, EPS, base_offset=GDN["slot_bytes"] if GDN else 0))
     if QSA:   # both qsa_attend_tiles twins where the program is dual-target (dual_target.py picks one per device)
         from gen_gemm_rdna4 import enabled as _r4_q
         parts.append(gen_qsa.kernels(QGEO, archs=("rdna3", "rdna4") if _r4_q() else ("rdna3",)))
