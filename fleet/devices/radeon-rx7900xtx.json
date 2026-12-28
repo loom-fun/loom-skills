@@ -1,0 +1,205 @@
+{
+ "schema": "loom-device-results/1",
+ "device": "radeon-rx7900xtx",
+ "gpu": "AMD Radeon RX 7900 XTX (RDNA3 gfx1100, 24 GB): 96 CUs, GDDR6 384-bit; board reports 25,753,026,560 bytes VRAM; AMD Ryzen 7 5800X3D, 31 GiB RAM, Arch Linux",
+ "sdk": {
+  "hrx_loom": "0.3.0",
+  "note": "PyPI wheel in a venv (hrx_loom 0.3.0, hrx-system e2c41a720363911c04606ce0f4417e2d55630352); wheel sha256 6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+ },
+ "tool": "ctx_admit.py --complete: on the 77,824-token preset (rows 4, elastic 23 GiB) one 77,617-token request completed in 63 s; at the package's native 163,840-token preset a 98,304-token prompt was refused (HTTP 503) with the 4 rows sharing a 334,960-token pool capacity",
+ "package": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom (programs_sha256 64a51c7762e0980408767b4af3448cc167273075794c8444b799e6edabba0388), Unsloth UD-Q4_K_XL + DFlash-2 Q4_K_M, served with rows 4 and context_capacity 77824",
+ "serve": {
+  "device": "amdgpu://?completion_spin_ns=4294967295",
+  "memory": "elastic (--pool_backing=elastic), --memory_bytes=24696061952 (23 GiB) of the 25753026560-byte board; fixed backing does not fit (RESOURCE_EXHAUSTED on 8,961,000,000 bytes)"
+ },
+ "provenance": {
+  "device": {
+   "cpu": "AMD Ryzen 7 5800X3D 8-Core Processor",
+   "gpu": "AMD Radeon RX 7900 XTX",
+   "os": "Arch Linux"
+  },
+  "hrx_loom": {
+   "fingerprint": "f95822d9dd5e3b39",
+   "hrx_loom": "0.3.0",
+   "verified": false
+  },
+  "kind": "machine",
+  "run": null,
+  "url": null
+ },
+ "models": {
+  "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom": {
+   "fits": true,
+   "date": "2026-12-27",
+   "max_context": 77824,
+   "native_context": 163840,
+   "serve_args": [
+    "--pool_backing=elastic",
+    "--memory_bytes=24696061952"
+   ],
+   "note": "elastic 23 GiB pool capacity is 334,960 tokens for 4 rows; a full 77,617-token request completed in 63 s on the 77,824-token preset, and 98,304 tokens was refused at the native 163,840 preset. --pool_backing=fixed fails to load on this board.",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "radeon-rx7900xtx",
+     "performance": {
+      "baseline": {
+       "args": "-ngl 99 -cram 0 --no-mmproj --spec-type draft-dflash --spec-draft-model dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf --spec-draft-n-max 15 -ngld 99 -c 65536 -np 1",
+       "differs": [
+        "four streams: llama.cpp ran -c 65536 -kvu -np 4 (drafted and undrafted loads both measured; the faster, undrafted, is the baseline)",
+        "decode at 2k context uses 2 of the 4 standard prompts on both engines: on the other two the model copies the document (all 4 mean: Loom 242.9 tok/s, llama.cpp 200.9)"
+       ],
+       "name": "llama.cpp",
+       "version": "llamacpp-rocm/e61a152"
+      },
+      "session": {
+       "aggregate": "median",
+       "commands": [
+        "loom-serve --model PKG --device=amdgpu://?completion_spin_ns=4294967295 --pool_backing=elastic --memory_bytes=24696061952"
+       ],
+       "date": "2026-12-27",
+       "metrics": {
+        "decode": {
+         "acceptance": 0.441,
+         "baseline": 80.0,
+         "baseline_runs": [
+          79.98
+         ],
+         "loom": 133.2,
+         "loom_runs": [
+          133.19
+         ]
+        },
+        "decode_2k": {
+         "acceptance": 0.719,
+         "baseline": 198.4,
+         "baseline_runs": [
+          198.38
+         ],
+         "loom": 239.0,
+         "loom_runs": [
+          238.98000000000002
+         ]
+        },
+        "decode_32k": {
+         "acceptance": 0.419,
+         "baseline": 73.4,
+         "baseline_runs": [
+          73.42
+         ],
+         "loom": 116.8,
+         "loom_runs": [
+          116.75
+         ]
+        },
+        "prefill_16k": {
+         "baseline": 1029.4,
+         "baseline_runs": [
+          1029.4
+         ],
+         "loom": 1498.3,
+         "loom_runs": [
+          1498.3
+         ]
+        },
+        "prefill_1k": {
+         "baseline": 975.5,
+         "baseline_runs": [
+          975.5
+         ],
+         "loom": 1395.7,
+         "loom_runs": [
+          1395.7
+         ]
+        },
+        "prefill_2k": {
+         "baseline": 1002.9,
+         "baseline_runs": [
+          1002.9
+         ],
+         "loom": 1461.0,
+         "loom_runs": [
+          1461.0
+         ]
+        },
+        "prefill_32k": {
+         "baseline": 986.3,
+         "baseline_runs": [
+          986.3
+         ],
+         "loom": 1426.4,
+         "loom_runs": [
+          1426.4
+         ]
+        },
+        "prefill_8k": {
+         "baseline": 1043.2,
+         "baseline_runs": [
+          1043.2
+         ],
+         "loom": 1517.9,
+         "loom_runs": [
+          1517.9499999999998
+         ]
+        },
+        "streams4": {
+         "acceptance": 0.463,
+         "baseline": 127.5,
+         "baseline_alternative": {
+          "baseline": 113.1,
+          "baseline_runs": [
+           121.8,
+           109.9,
+           113.1
+          ],
+          "drafting": "drafted"
+         },
+         "baseline_drafting": "undrafted",
+         "baseline_runs": [
+          127.5,
+          127.5,
+          127.5
+         ],
+         "loom": 233.8,
+         "loom_drafted": true,
+         "loom_load": "preset",
+         "loom_runs": [
+          233.8,
+          233.6,
+          236.1
+         ]
+        }
+       },
+       "programs_sha256": "64a51c7762e0980408767b4af3448cc167273075794c8444b799e6edabba0388",
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 2,
+         "prefill_8k": 2
+        },
+        "streams4": 3
+       },
+       "source": {
+        "device": {
+         "cpu": "AMD Ryzen 7 5800X3D 8-Core Processor",
+         "gpu": "AMD Radeon RX 7900 XTX",
+         "os": "Arch Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "f95822d9dd5e3b39",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

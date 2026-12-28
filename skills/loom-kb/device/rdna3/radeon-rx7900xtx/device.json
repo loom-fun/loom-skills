@@ -13,7 +13,7 @@
   "short": "Radeon RX 7900 XTX",
   "memory": "24 GB",
   "memory_bytes": 24000000000,
-  "memory_note": "SPEC, not measured: 24 GB GDDR6; the pool loom-serve gets is a conservative decimal 24 GB until a runner reports it",
+  "memory_note": "The board reports 25,753,026,560 bytes (23.98 GiB); fleet/devices/radeon-rx7900xtx.json serves elastic with --memory_bytes=24696061952 (23 GiB)",
   "card": {
     "runner": "RX 7900 XTX",
     "tag": "radeon-rx7900xtx",
@@ -37,7 +37,7 @@
   "runner": {
     "key": "rx7900xtx",
     "labels": [],
-    "note": "no DevLab runner known: no measurement is possible until one is registered; fill labels with its runner labels (and always include Linux)"
+    "note": "no DevLab runner: results come from a named machine (fleet/devices/radeon-rx7900xtx.json, provenance per session)"
   },
   "preset_suffix": "-rx7900xtx",
   "fit_table": null,
