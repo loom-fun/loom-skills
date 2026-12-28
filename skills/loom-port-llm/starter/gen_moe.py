@@ -113,7 +113,7 @@ def scaled(v, ind, scale):
     return "" if scale == 1.0 else f"\n{ind}%{v}_k = scalar.constant {float(scale)!r} : f32\n{ind}%{v}s = scalar.mulf %{v}, %{v}_k : f32"
 
 
-def route_decode(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
+def route_decode(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, n_group=0, topk_group=0):
     """Decode-shaped epochs (t < 64): one workgroup per token. Router logits (f32 or bf16 weights) into LDS, then a
     parallel top-k: one thread per expert, KU rounds of workgroup max/min-index reductions (flint_router_topk pattern).
     Each lane reads 32-value chunks: few, wide loads in flight, which suits one latency-bound workgroup."""
@@ -164,6 +164,52 @@ def route_decode(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
 """ for u in range(U)) + """    }
   }
 """
+    if n_group > 0 and topk_group > 0:
+        assert n_group == 8 and E == 256, f"group-limited routing supports E=256, n_group=8 (got E={E}, n_group={n_group})"
+        score_in_dec = "%score0_g"
+        group_mask_dec = f"""  // Group-limited routing (n_group=8, topk_group={topk_group}): wave w owns group w (32 experts).
+  %g_m1 = kernel.subgroup.reduce<maxnumf> %score0 : f32
+  %g_is1 = scalar.cmpf oeq, %score0, %g_m1 : f32
+  %g_l32 = index.cast %lane : index to i32
+  %g_big = scalar.constant 1000 : i32
+  %g_c1 = scf.select %g_is1, %g_l32, %g_big : i32
+  %g_w1 = kernel.subgroup.reduce<minsi> %g_c1 : i32
+  %g_won1 = scalar.cmpi eq, %g_w1, %g_l32 : i32
+  %g_sc2 = scf.select %g_won1, %removed, %score0 : f32
+  %g_m2 = kernel.subgroup.reduce<maxnumf> %g_sc2 : f32
+  %g_sum = scalar.addf %g_m1, %g_m2 : f32
+  %gs_bytes = index.constant 32 : offset
+  %gs_buf = buffer.alloca<workgroup> align(16) %gs_bytes : buffer
+  %gs_view = buffer.view %gs_buf[%zero] : buffer -> view<8xf32>
+  scf.if %first {{
+    view.store %g_sum, %gs_view[%wave] : f32, view<8xf32>
+  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %g_z32 = scalar.constant 0 : i32
+  %g_o32 = scalar.constant 1 : i32
+  %g_my = view.load %gs_view[%wave] : view<8xf32> -> f32
+  %g_w32 = index.cast %wave : index to i32
+  %g_c8 = index.constant 8 : index
+  %g_rank = scf.for %gi = [%c0 to %g_c8 step %c1](%gr = %g_z32 : i32) -> (i32) {{
+    %bgi = index.assume %gi [range(%gi, 0, 7)] : index
+    %gv = view.load %gs_view[%bgi] : view<8xf32> -> f32
+    %gt = scalar.cmpf ogt, %gv, %g_my : f32
+    %eq = scalar.cmpf oeq, %gv, %g_my : f32
+    %gi32 = index.cast %bgi : index to i32
+    %lt = scalar.cmpi slt, %gi32, %g_w32 : i32
+    %tie = scalar.andi %eq, %lt : i1
+    %beats = scalar.ori %gt, %tie : i1
+    %inc = scf.select %beats, %g_o32, %g_z32 : i32
+    %ngr = scalar.addi %gr, %inc : i32
+    scf.yield %ngr : i32
+  }}
+  %g_lim = scalar.constant {topk_group} : i32
+  %g_keep = scalar.cmpi slt, %g_rank, %g_lim : i32
+  %score0_g = scf.select %g_keep, %score0, %removed : f32
+"""
+    else:
+        score_in_dec = "%score0"
+        group_mask_dec = ""
     return f"""
 // Router: wave w scores experts w*{EPW}..; then thread e holds expert e and {KU} rounds of
 // workgroup reductions pick the top {KU} (ties: lowest index) of {GATE_NAME[gating]}{' + bias' if bias else ''}.
@@ -216,7 +262,7 @@ kernel.def export("g_moe_route") @g_moe_route(%tokens: index) {{
   %big_id = scalar.constant 1000000 : i32
   %cKU = index.constant {KU} : index
   %minus1 = scalar.constant -1 : i32
-  %rest, %total, %my_w, %my_k = scf.for %round = [%c0 to %cKU step %c1](%sc = %score0 : f32, %sum = %zero_f : f32, %mw = %zero_f : f32, %mk = %minus1 : i32) -> (f32, f32, f32, i32) {{
+{group_mask_dec}  %rest, %total, %my_w, %my_k = scf.for %round = [%c0 to %cKU step %c1](%sc = {score_in_dec} : f32, %sum = %zero_f : f32, %mw = %zero_f : f32, %mk = %minus1 : i32) -> (f32, f32, f32, i32) {{
     %best = kernel.workgroup.reduce<maxnumf> %sc : f32
     %is_best = scalar.cmpf oeq, %sc, %best : f32
     %cand = scf.select %is_best, %t32, %big_id : i32
@@ -459,7 +505,7 @@ def route_decode_tk(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, sg=False
     return T
 
 
-def route_prefill(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
+def route_prefill(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, n_group=0, topk_group=0):
     """g_moe_route_tr, for prefill epochs (t >= 64; decode keeps g_moe_route: one token per workgroup, wide loads in
     flight, was 34 % faster per decode step). Router logits (f32 or bf16 weights) into LDS, then the top-k per token.
     Logits: TR tokens per workgroup, their h rows staged in LDS; lane l reads the 4-value chunks l, l+32, ... of each
@@ -566,8 +612,35 @@ def route_prefill(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
     %bias{i} = view.load %b_view{i}[%be{i}] : view<{E}xf32> -> f32
     %sv{i} = scalar.addf %pr{i}, %bias{i} : f32
 """ if bias else f"""    %sv{i} = scalar.addf %pr{i}, %zero_f : f32
-""") + f"""    %s{i}_0 = scf.select %e{i}_in, %sv{i}, %removed : f32
+""") + f"""    %s{i}_{'raw' if (n_group > 0 and topk_group > 0) else '0'} = scf.select %e{i}_in, %sv{i}, %removed : f32
 """)
+    if n_group > 0 and topk_group > 0:
+        assert n_group == 8 and E == 256 and EPL == 8
+        T2.append("    %pg_l32 = index.cast %lane : index to i32\n    %pg_big = scalar.constant 1000 : i32\n    %pg_z32 = scalar.constant 0 : i32\n    %pg_o32 = scalar.constant 1 : i32\n    %pg_lim = scalar.constant " + str(topk_group) + " : i32\n")
+        for i in range(8):
+            T2.append(f"""    %pg_m1_{i} = kernel.subgroup.reduce<maxnumf> %s{i}_raw : f32
+    %pg_is1_{i} = scalar.cmpf oeq, %s{i}_raw, %pg_m1_{i} : f32
+    %pg_c1_{i} = scf.select %pg_is1_{i}, %pg_l32, %pg_big : i32
+    %pg_w1_{i} = kernel.subgroup.reduce<minsi> %pg_c1_{i} : i32
+    %pg_won1_{i} = scalar.cmpi eq, %pg_w1_{i}, %pg_l32 : i32
+    %pg_sc2_{i} = scf.select %pg_won1_{i}, %removed, %s{i}_raw : f32
+    %pg_m2_{i} = kernel.subgroup.reduce<maxnumf> %pg_sc2_{i} : f32
+    %pg_sum_{i} = scalar.addf %pg_m1_{i}, %pg_m2_{i} : f32
+""")
+        for i in range(8):
+            prev = "%pg_z32"
+            for j in range(8):
+                if j == i:
+                    continue
+                if j < i:
+                    T2.append(f"    %pg_b_{i}_{j} = scalar.cmpf oge, %pg_sum_{j}, %pg_sum_{i} : f32\n")
+                else:
+                    T2.append(f"    %pg_b_{i}_{j} = scalar.cmpf ogt, %pg_sum_{j}, %pg_sum_{i} : f32\n")
+                T2.append(f"    %pg_inc_{i}_{j} = scf.select %pg_b_{i}_{j}, %pg_o32, %pg_z32 : i32\n")
+                T2.append(f"    %pg_rk_{i}_{j} = scalar.addi {prev}, %pg_inc_{i}_{j} : i32\n")
+                prev = f"%pg_rk_{i}_{j}"
+            T2.append(f"    %pg_kp_{i} = scalar.cmpi slt, {prev}, %pg_lim : i32\n")
+            T2.append(f"    %s{i}_0 = scf.select %pg_kp_{i}, %s{i}_raw, %removed : f32\n")
     T2.append("    %sum_0 = scalar.addf %zero_f, %zero_f : f32\n")
     for k in range(KU):
         T2.append(f"    %lb{k}_0 = scalar.addf %s0_{k}, %zero_f : f32\n    %li{k}_0 = scalar.addi %id0, %c0_i32r : i32\n")
@@ -677,11 +750,11 @@ kernel.def export("g_moe_route_tr") @g_moe_route_tr(%tokens: index) {{
 """
 
 
-def route_prefill_live(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
+def route_prefill_live(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, n_group=0, topk_group=0):
     """g_moe_route_tr_live: g_moe_route_tr given the epoch's %info; a workgroup whose tokens are all padding (info
     word 2 = 0; a 1026-token prompt at chunk 4096 runs as a 2048-row epoch) does nothing. g_moe_bucket takes live
     tokens only, so their ids / weights are never read."""
-    text = route_prefill(H, E, KU, gating, norm, bias, wty, scale)
+    text = route_prefill(H, E, KU, gating, norm, bias, wty, scale, n_group=n_group, topk_group=topk_group)
     text = text[text.index('kernel.def export("g_moe_route_tr")'):]
     TR = int(re.search(r"%cTR = index.constant (\d+) : index", text).group(1))
     def rep(a, b):
@@ -734,9 +807,9 @@ def row_scale_tiles(row_scale):
     return "\n" + text
 
 
-def route(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
+def route(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, n_group=0, topk_group=0):
     """Both routers: g_moe_route (decode epochs) and g_moe_route_tr (prefill epochs); same outputs."""
-    return route_decode(H, E, KU, gating, norm, bias, wty, scale) + route_prefill(H, E, KU, gating, norm, bias, wty, scale)
+    return route_decode(H, E, KU, gating, norm, bias, wty, scale, n_group=n_group, topk_group=topk_group) + route_prefill(H, E, KU, gating, norm, bias, wty, scale, n_group=n_group, topk_group=topk_group)
 
 
 def expert_mv(fmt, K, N, E, KU, R, mode, fused=False, bias=False, act=None, iq=None):

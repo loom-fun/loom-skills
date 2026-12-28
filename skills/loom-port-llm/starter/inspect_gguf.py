@@ -308,6 +308,8 @@ cfg["attn_sinks"] = "blk.0.attn_sinks.weight" in tensors
 # experts (Qwen: with a sigmoid gate, ffn_gate_inp_shexp). llama.cpp hard-codes some routing choices per architecture
 # instead of writing them to the GGUF; MOE_DEFAULTS mirrors src/models/<arch>.cpp (build_moe_ffn's norm_w and gating).
 MOE_DEFAULTS = {"qwen3moe": {"gating": 1, "norm_weights": True}, "qwen35moe": {"gating": 1, "norm_weights": True},
+                # bailingmoe2 (Ling-mini-2.0 / Ring-mini-2.0): sigmoid gating + normalized weights + 8-group top-4 routing.
+                "bailingmoe2": {"gating": 2, "norm_weights": True},
                 "qwen4exp": {"gating": 1, "norm_weights": True},
                 "qwen3next": {"gating": 1, "norm_weights": True}, "qwen2moe": {"gating": 1, "norm_weights": False},
                 "gemma4": {"gating": 1, "norm_weights": True}, "mellum": {"gating": 1, "norm_weights": True},
@@ -320,6 +322,10 @@ if A("expert_count"):
                   "norm_weights": bool(A("expert_weights_norm", d.get("norm_weights", False))),
                   "scale": A("expert_weights_scale", 1.0) or 1.0,
                   "probs_bias": any(k.endswith("exp_probs_b.bias") for k in tensors)}
+    # Group-limited routing (for example bailingmoe2: divide 256 experts into 8 groups and keep top 4 groups).
+    if A("expert_group_count") and A("expert_group_used_count"):
+        cfg["moe"]["n_group"] = A("expert_group_count")
+        cfg["moe"]["topk_group"] = A("expert_group_used_count")
     cfg["moe"].update({k: v for k, v in d.items() if k in ("act", "swiglu_alpha", "swiglu_limit")})
     _ld = cfg["moe"]["leading_dense"]
     if f"blk.{_ld}.ffn_gate_inp.bias" in tensors:   # the router's own bias, added to its logits (gen_moe gating 3)
