@@ -20,6 +20,33 @@ class FitDevice(unittest.TestCase):
         got = {v["slug"]: v["verdict"] for v in fit_device.verdicts("radeon-r9700", rows)}
         self.assertEqual(got, {r["slug"]: r["verdict"] for r in rows})
 
+    def test_context_boundaries(self):
+        gpu = "radeon-rx7900xtx"
+        headroom = 100
+        budget = registry.device(gpu)["memory_bytes"] - headroom
+        for free, verdict, served in (
+            (-1, "does not fit", 0),
+            (0, "does not fit", 0),
+            (15, "does not fit", 0),
+            (16, "fits (reduced ctx)", 1),
+            (63, "fits (reduced ctx)", 3),
+            (64, "fits (native ctx)", 4),
+        ):
+            for sizing in (dict(kvpp=16), dict(kv=64)):
+                with self.subTest(free=free, sizing=sizing):
+                    row = dict(slug="test", w=budget - free, ctx=4, **sizing)
+                    got, = fit_device.verdicts(gpu, [row], headroom=headroom)
+                    self.assertEqual((got["verdict"], got["served_context"]), (verdict, served))
+
+    def test_zero_context_and_zero_kv(self):
+        empty = dict(slug="empty", w=1, ctx=0, kv=0)
+        no_kv = dict(slug="no-kv", w=1, ctx=4, kv=0)
+        for gpu in ("radeon-rx7900xtx", "strix-halo"):
+            with self.subTest(gpu=gpu):
+                a, b = fit_device.verdicts(gpu, [empty, no_kv])
+                self.assertEqual((a["verdict"], a["served_context"]), ("does not fit", 0))
+                self.assertEqual((b["verdict"], b["served_context"]), ("fits (native ctx)", 4))
+
     def test_smaller_device_fits_less(self):
         rows = self.rows()
         n = lambda dev: sum(v["verdict"].startswith("fits") for v in fit_device.verdicts(dev, rows))

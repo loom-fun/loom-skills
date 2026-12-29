@@ -47,22 +47,29 @@ KERNEL_CTX = 262144
 VISION_SCRATCH = 0.65
 
 
+def _verdict(pool, fixed, kvpp, ctx, headroom):
+    """Use whole KV positions for both table generation and projection."""
+    if ctx <= 0:
+        return "does not fit", 0
+    if pool is None:
+        return "fits (native ctx)", ctx
+    available = pool - fixed - headroom
+    if available <= 0 or available < kvpp:
+        return "does not fit", 0
+    if kvpp * ctx <= available:
+        return "fits (native ctx)", ctx
+    return "fits (reduced ctx)", int(available // kvpp)
+
+
 def verdicts(device, rows, headroom=card_lib.SERVE_HEADROOM):
     """--approx: the fleet's verdicts on DEVICE from the sizing columns (w, kvpp or kv/ctx, ctx) of a table sized for another device."""
     pool = registry.device(device).get("memory_bytes")
     out = []
     for r in rows:
         fixed = r["w"]
-        kvpp = r.get("kvpp") or (r["kv"] / r["ctx"])   # some rows carry only kv at ctx
+        kvpp = r.get("kvpp") or (r["kv"] / r["ctx"] if r["ctx"] else 0)   # some rows carry only kv at ctx
         kv = kvpp * r["ctx"]
-        if pool is None:
-            v, served = "fits (native ctx)", r["ctx"]
-        elif fixed + headroom >= pool:
-            v, served = "does not fit", 0
-        elif fixed + kv + headroom <= pool:
-            v, served = "fits (native ctx)", r["ctx"]
-        else:
-            v, served = "fits (reduced ctx)", int((pool - fixed - headroom) // kvpp)
+        v, served = _verdict(pool, fixed, kvpp, r["ctx"], headroom)
         out.append({"slug": r["slug"], "w": fixed, "need": fixed + kv + headroom, "ctx": r["ctx"], "served_context": served, "verdict": v})
     return out
 
@@ -127,10 +134,7 @@ def build_table(a):
         kvpp = z["kv_bytes_per_position"]
         kv = kvpp * ctx
         need = fixed + kv + card_lib.SERVE_HEADROOM
-        if fixed + card_lib.SERVE_HEADROOM >= POOL:
-            verdict = "does not fit"
-        else:
-            verdict = "fits (native ctx)" if need <= POOL else "fits (reduced ctx)"
+        verdict, _ = _verdict(POOL, fixed, kvpp, ctx, card_lib.SERVE_HEADROOM)
         row = {"slug": slug, "w": fixed, "kv": kv, "kv32": kvpp * 32768, "kvpp": kvpp, "ctx": ctx, "mem": models.get(slug, {}).get("memory_bytes") or o.get("mem"),
                "need": float(need), "verdict": verdict, "n_exp": o.get("n_exp", 0), **({"ctx_cap": o["ctx_cap"]} if o.get("ctx_cap") and "context_cap" not in rule else {}),
                **({XKEY: rx} if rx and not any(k in rule for k in card_lib.EXEC_KEYS) else {})}
