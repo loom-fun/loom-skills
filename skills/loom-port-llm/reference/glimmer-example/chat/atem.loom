@@ -24,7 +24,8 @@ func.def inline @a_tool_namespace(%tools: buffer, %fields: buffer, %count: i64, 
   func.return %ns : buffer
 }
 
-// Raw JSON of a member as the request sent it (strings re-quoted); "null" when absent.
+// A member as the template's tojson prints it (strings re-quoted; whatever spacing and \uXXXX escapes the client
+// sent: compacted, canonical strings, ", " and ": "); "null" when absent.
 func.def @a_raw(%r: buffer, %b: i64, %l: i64, %key: buffer) -> (buffer) {
   %zero64 = scalar.constant 0 : i64
   %f, %vb, %vl, %vt = func.call @json_lookup(%r, %b, %l, %key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
@@ -40,7 +41,10 @@ func.def @a_raw(%r: buffer, %b: i64, %l: i64, %key: buffer) -> (buffer) {
     } else {
       scf.yield %raw : buffer
     }
-    scf.yield %printed : buffer
+    %compacted = func.call @compact(%printed) : (buffer) -> (buffer)
+    %canonical = func.call @tool_canonical(%compacted) : (buffer) -> (buffer)
+    %spaced = func.call @json_spaced(%canonical) : (buffer) -> (buffer)
+    scf.yield %spaced : buffer
   } else {
     scf.yield %null : buffer
   }
@@ -115,7 +119,8 @@ func.def @a_system_meta(%tools: buffer, %fields: buffer, %count: i64) -> (buffer
   func.return %result : buffer
 }
 
-// One parameter value as the template prints it: strings as is, containers as tojson, the rest raw.
+// One parameter value as the template prints it: strings as is, containers as tojson (raw UTF-8: a client's \uXXXX
+// escapes are decoded by tool_canonical, as transformers' tojson prints them with ensure_ascii off), the rest raw.
 func.def @a_value(%args: buffer, %vb: i64, %vl: i64, %vt: i64) -> (buffer) {
   %zero64 = scalar.constant 0 : i64
   %object_type = scalar.constant 2 : i64
@@ -130,7 +135,8 @@ func.def @a_value(%args: buffer, %vb: i64, %vl: i64, %vt: i64) -> (buffer) {
     %is_array = scalar.cmpi eq, %vt, %array_type : i64
     %container = scalar.ori %is_object, %is_array : i1
     %printed = scf.if %container -> (buffer) {
-      %spaced = func.call @json_spaced(%raw) : (buffer) -> (buffer)
+      %canonical = func.call @tool_canonical(%raw) : (buffer) -> (buffer)
+      %spaced = func.call @json_spaced(%canonical) : (buffer) -> (buffer)
       scf.yield %spaced : buffer
     } else {
       scf.yield %raw : buffer

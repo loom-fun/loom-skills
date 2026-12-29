@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STARTER = ROOT / "skills/loom-port-llm/starter"
 CONTROL = STARTER / "templates/control.loom"
 FLASH = STARTER / "qwen4exp/template/program/shared/program/text/qwen3_8/chat.loom"
+ATEM = STARTER.parent / "reference/glimmer-example/chat/atem.loom"
 SCRIPTS = ROOT / "skills/loom-benchmark/scripts"
 
 
@@ -48,6 +49,17 @@ class ProgramText(unittest.TestCase):
         order = [body.index(f"@{name}(") for name in ("compact", "tool_canonical", "json_spaced")]
         self.assertEqual(order, sorted(order))
         self.assertTrue(body.rstrip().endswith("func.return %spaced : buffer\n}"))
+
+    def test_glimmer_prints_tool_schemas_and_container_arguments_the_same_way(self):
+        """a_raw: a tool's name, description and parameters; a_value: an object or array argument (its text is compacted by the caller)."""
+        text = ATEM.read_text()
+        for name, steps in (("a_raw", ("compact", "tool_canonical", "json_spaced")), ("a_value", ("tool_canonical", "json_spaced"))):
+            body = function(text, name)
+            order = [body.index(f"@{step}(") for step in steps]
+            self.assertEqual(order, sorted(order), name)
+            self.assertIn("scf.yield %spaced : buffer", body[order[-1]:], name)
+        call = text[:text.index("func.call @a_value(%")]
+        self.assertIn("%compacted = func.call @compact(", call[call.rindex("func.def "):])
 
     def test_flash_next_prints_every_tool_the_same_way(self):
         text = FLASH.read_text()
