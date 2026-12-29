@@ -38,10 +38,10 @@ directory name or `kb.py route --model <slug>` (which also prints the node's REA
 a family instead, put a `when`/`match` on the family node with the shape keys `hidden`, `ffn`, `vocab`, `layers`, `heads`, `kv_heads`,
 `head_dim` (a number or `[lo, hi]`) or `params_b` (billions of parameters estimated from the shape: a size bucket, good to about 20 %).
 
-Serving settings of one device's preset are `exec.*` choices, not generator knobs: `exec.prefill_capacity`, `exec.context_capacity`,
-`exec.pool_capacity`, `exec.rows`, `exec.draft_depth`, `exec.context_cap` (a measured limit on the served context). They change no program,
-so a build never sees them; `make_info.py build --fit` writes them into the device's `<first>-r9700` preset and `fit.py` sizes the package at
-them. Set them where measured, device-scoped:
+`exec.*` choices describe a device preset. They include `exec.prefill_capacity`, `exec.context_capacity`,
+`exec.pool_capacity`, `exec.rows`, `exec.draft_depth`, `exec.context_cap` (a measured limit on the served context).
+`make_info.py build --fit` writes the device preset. For sizing, `fit.py` forwards prefill and row overrides to the build.
+Scope each setting to the device where it was measured.
 
 ```json
 {"scope": "model/<slug>", "match": {"slug": ["<slug>"]}, "owner": "kb",
@@ -49,7 +49,22 @@ them. Set them where measured, device-scoped:
 ```
 The fit table (`.github/devlab/<device>_fit.json`) holds sizing data only; never put a setting in it. `kind: targeted`, `scopes: model/<slug>,
 device/rdna4` is the declaration; `scope_lint` (rule `exec`) resolves every fleet model's settings at base and head and fails a change that
-reaches a model or device outside it. A `fit.py` re-run after the change refreshes `w` / `need` for the new chunk.
+reaches a model or device outside it. Check that the rebuild emitted sizing data. If it did not, `fit.py` can retain the previous row.
+
+### Tracing a fit estimate
+
+For `--approx`, cite the source table and revision, package slug, target device budget and headroom. A projection reuses
+the source row's fixed cost and KV rate. Current device rules alone cannot tell you which settings produced that row.
+
+Keep the following evidence together in the build notes, outside the fit table.
+
+- Record the input revisions, build command and `llm_config.json` generator stamp (skills commit, kit and SDK when known).
+  Use `--with-gen` to retain the stamp in `build_fleet.py` output.
+- Save the preset name and its `model.json` execution settings from the same build, especially `prefill_capacity`, `rows`
+  and `context_capacity`. Distinguish the context used for the estimate from the preset capacity and shared pool.
+- For kits that support it, save the output of a direct `build.py --sizing-json` run with those inputs. The fit script
+  removes its temporary report. Compare `scratch_bytes`, `recurrent_bytes` (total across rows), `pool` and
+  `kv_bytes_per_position`. Cite the KV format from the program or kit when known. Auxiliary data can affect the byte count.
 
 ## The shortest path for a one-model, one-device change
 
